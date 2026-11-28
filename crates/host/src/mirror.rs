@@ -451,6 +451,7 @@ const VIEWER: &str = r##"<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
 <title>WestPlay</title>
 <style>
 html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;cursor:none}
@@ -512,15 +513,10 @@ canvas{position:fixed;cursor:none;pointer-events:auto;background:#000}
   }
   function draw(bitmap) {
     const dpr = canvas.width / Math.max(1, window.innerWidth);
-    // Behind: the same frame filling the screen, blurred and dark (the letterbox, without the black).
-    const cover = Math.max(canvas.width / bitmap.width, canvas.height / bitmap.height);
-    const bw = bitmap.width * cover;
-    const bh = bitmap.height * cover;
-    ctx.save();
-    ctx.filter = 'blur(28px) brightness(0.45)';
-    ctx.drawImage(bitmap, (canvas.width - bw) / 2, (canvas.height - bh) / 2, bw, bh);
-    ctx.restore();
-    // Over it: the whole picture, its own shape kept (the frame's rows are the page squeezed into them).
+    // Black behind it, plain: the screen around the picture is the page's own dark.
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // The whole picture, its own shape kept (the frame's rows are the page squeezed into them).
     ctx.drawImage(bitmap, box.x * dpr, box.y * dpr, box.w * dpr, box.h * dpr);
     hint.hidden = true;
   }
