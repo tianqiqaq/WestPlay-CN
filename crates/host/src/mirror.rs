@@ -490,25 +490,38 @@ canvas{position:fixed;cursor:none;pointer-events:auto;background:#000}
   // How many frames' requests may be out at once: one coming while the last decodes keeps the screen moving.
   const IN_FLIGHT = 2;
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  // Where the whole picture sits on the page (its edges never cut): the rest behind it is the same picture,
+  // blurred and darkened, as a video's letterbox is, so a tablet's shape never leaves black bands either.
+  let box = { x: 0, y: 0, w: 1, h: 1 };
   function layout() {
-    // Filled, not fitted: the picture covers the page, its edges cropped rather than left as black bands (the
-    // phone or tablet in landscape has another shape than the truck's screen, and this one's whole width shows).
-    const scale = Math.max(window.innerWidth / shapeW, window.innerHeight / shapeH);
-    const w = Math.max(1, Math.round(shapeW * scale));
-    const h = Math.max(1, Math.round(shapeH * scale));
+    const width = Math.max(1, window.innerWidth);
+    const height = Math.max(1, window.innerHeight);
     const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-    canvas.style.width = w + 'px';
-    canvas.style.height = h + 'px';
-    canvas.style.left = Math.round((window.innerWidth - w) / 2) + 'px';
-    canvas.style.top = Math.round((window.innerHeight - h) / 2) + 'px';
-    canvas.width = Math.max(1, Math.round(w * dpr));
-    canvas.height = Math.max(1, Math.round(h * dpr));
+    canvas.style.width = width + 'px';
+    canvas.style.height = height + 'px';
+    canvas.style.left = '0px';
+    canvas.style.top = '0px';
+    canvas.width = Math.max(1, Math.round(width * dpr));
+    canvas.height = Math.max(1, Math.round(height * dpr));
+    const scale = Math.min(width / shapeW, height / shapeH);
+    const w = Math.max(1, shapeW * scale);
+    const h = Math.max(1, shapeH * scale);
+    box = { x: (width - w) / 2, y: (height - h) / 2, w, h };
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
   }
   function draw(bitmap) {
-    // The frame's rows are the page squeezed into them: drawing it over the page's shape puts it back.
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const dpr = canvas.width / Math.max(1, window.innerWidth);
+    // Behind: the same frame filling the screen, blurred and dark (the letterbox, without the black).
+    const cover = Math.max(canvas.width / bitmap.width, canvas.height / bitmap.height);
+    const bw = bitmap.width * cover;
+    const bh = bitmap.height * cover;
+    ctx.save();
+    ctx.filter = 'blur(28px) brightness(0.45)';
+    ctx.drawImage(bitmap, (canvas.width - bw) / 2, (canvas.height - bh) / 2, bw, bh);
+    ctx.restore();
+    // Over it: the whole picture, its own shape kept (the frame's rows are the page squeezed into them).
+    ctx.drawImage(bitmap, box.x * dpr, box.y * dpr, box.w * dpr, box.h * dpr);
     hint.hidden = true;
   }
   async function one() {
@@ -560,10 +573,9 @@ canvas{position:fixed;cursor:none;pointer-events:auto;background:#000}
   addEventListener('resize', layout);
   const clamp = (value, size) => Math.min(Math.max(Math.round(value), 0), size - 1);
   function point(event) {
-    const box = canvas.getBoundingClientRect();
     return {
-      x: clamp((event.clientX - box.left) / (box.width || 1) * W, W),
-      y: clamp((event.clientY - box.top) / (box.height || 1) * shapeRows, shapeRows),
+      x: clamp((event.clientX - box.x) / (box.w || 1) * shapeW, shapeW),
+      y: clamp((event.clientY - box.y) / (box.h || 1) * shapeRows, shapeRows),
     };
   }
   function send(event) {
