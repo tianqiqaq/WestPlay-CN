@@ -2210,6 +2210,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 // A bus's Gps part: its glass is the truck's (the layout the same).
                 if let Some(layout) = last_layout {
                     place_page(layout, last_truck.as_ref(), &mut page_place, &stage, &webview, &mut pointer);
+                    apply_mirror_crop(layout, config.settings.get().screen.truck_strip);
                 }
                 coach_sets = speakers::coach(truck.id.as_str(), truck.axles).map(|coach| {
                     let sets = (coach.driver_speakers(truck.head), coach.passenger_speakers(truck.head));
@@ -2245,6 +2246,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 // The page in the shape the game shows it in on this screen (none drawn yet: as it was), before
                 // the page hears of the screen and lays itself out for it.
                 place_page(layout, last_truck.as_ref(), &mut page_place, &stage, &webview, &mut pointer);
+                apply_mirror_crop(layout, config.settings.get().screen.truck_strip);
                 let _ = webview.post_json(&screen_message(layout));
             }
         }
@@ -2932,6 +2934,24 @@ fn game_adapter(bridge: &BridgeMapping) -> Option<LUID> {
 /// The page where the screen the game draws WestPlay on has it (`layout`, the bridge's `screen_layout`, 0 until one has
 /// been drawn: as it was), in `truck` (a bus's Gps part its glass: `westplay_shared::page_place`), if that's not where
 /// it is (`placed`): the stage's page, the cab's page laid out at its size, the pointer within it.
+/// The truck's own strips (its Smart Dash's sidebar and bar) as far as the mirror goes: they stay the game's, so the
+/// mirror cuts them off and the browser shows the page's own area. `0, 0` for screens without them, or with the
+/// strip turned off in the settings (the page's own insets are the UI's, ui/src/cabin/state/oem.ts).
+fn apply_mirror_crop(layout: u32, strip: settings::TruckStrip) {
+    use settings::TruckStrip;
+    let id = (layout as usize)
+        .checked_sub(1)
+        .and_then(|index| screen_layouts().get(index))
+        .map(|layout| layout.id);
+    let crop = match (strip, id) {
+        (TruckStrip::Auto, Some("scania-2025")) => (94, 85),
+        (TruckStrip::Auto, Some("scania-2025-advanced")) => (94, 77),
+        (TruckStrip::Auto, Some("daf-2021")) => (0, 104),
+        _ => (0, 0),
+    };
+    crate::mirror::set_crop(crop.0, crop.1);
+}
+
 fn place_page(
     layout: u32,
     truck: Option<&TruckInfo>,
