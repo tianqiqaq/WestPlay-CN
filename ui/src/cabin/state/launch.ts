@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react'
 import { flushSync } from 'react-dom'
 import { create } from 'zustand'
+import { IS_DEMO } from '../../shared/host'
 import type { AppId } from './apps'
 import type { Route } from './navigation'
 
@@ -10,6 +11,10 @@ import type { Route } from './navigation'
  * before and after a navigation and animates between them; elements that carry the same transition name in
  * both snapshots morph into each other (the icon into the app window, or back). The motion is in
  * shell/transitions.css.
+ *
+ * The companion's demo (the cabin in its truck's screen, `IS_DEMO`) runs none of them: Chromium 158 crashes the
+ * renderer (STATUS_BREAKPOINT) when a view transition starts in an iframe under a CSS transform, and that screen
+ * is turned in 3D (companion.css `.ts`, `.ts-tilt`). The demo changes screens at once instead. 2026-12-10.
  */
 
 /** Where the player clicked to open an app. */
@@ -120,7 +125,7 @@ export function whenTransitionEnds(next: () => void): void {
  * it begins from the current screen.
  */
 export function animateNavigation(launch: Launch | null, update: () => void): void {
-  if (typeof document.startViewTransition !== 'function') {
+  if (typeof document.startViewTransition !== 'function' || IS_DEMO) {
     update()
     return
   }
@@ -173,7 +178,11 @@ function intoSidebar(root: HTMLElement): void {
  */
 export function animateAppearance(update: () => void): void {
   const root = document.documentElement
-  if (typeof document.startViewTransition !== 'function' || (running && root.dataset.transition !== 'appearance')) {
+  if (
+    typeof document.startViewTransition !== 'function' ||
+    IS_DEMO ||
+    (running && root.dataset.transition !== 'appearance')
+  ) {
     update()
     return
   }

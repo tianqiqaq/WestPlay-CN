@@ -57,6 +57,7 @@ import {
   gameSummary,
   n,
   RoomText,
+  sentences,
   useChecking,
   useGameRunning,
   useGlidingProgress,
@@ -802,9 +803,7 @@ function MapStep({ status, next, back }: { status: HostStatus | null; next(): vo
   const { words, code } = useContext(WordsContext)
   const w = words.map
   // The HVT message, its two sentences as the banner's title and line.
-  const [hvtTitle, hvtText] = [
-    ...new Intl.Segmenter(words.locale, { granularity: 'sentence' }).segment(hvtMapMessage(code)),
-  ].map((part) => part.segment.trim())
+  const [hvtTitle, hvtText] = sentences(hvtMapMessage(code), words.locale)
   useScreenAt(
     'maps',
     GLOW.maps,

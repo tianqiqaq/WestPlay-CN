@@ -13,15 +13,25 @@ export const RoomText = createContext<{ locale: string; back: string }>({ locale
 
 export const n = (place: number) => ({ '--n': place }) as CSSProperties
 
+/** `text`'s parts at `granularity`, as the language has them: `Intl.Segmenter` where the WebView has it, and a
+ * plain fallback where it doesn't (an old WebView2, where Segmenter can be missing). */
+function segments(text: string, locale: string, granularity: 'grapheme' | 'word' | 'sentence'): string[] {
+  if (typeof Intl.Segmenter === 'function') {
+    return [...new Intl.Segmenter(locale, { granularity }).segment(text)].map((part) => part.segment)
+  }
+  if (granularity === 'word') return text.split(/(\s+)/)
+  if (granularity === 'sentence') return text.match(/[^.!?。！？\n]+[.!?。！？]*/g) ?? [text]
+  return [...text]
+}
+
 /** A headline's words (each kept whole on a line) and their letters (as the language writes them: a letter
  * with its marks is one), with where each word's letters start in the whole. Words where the language has
  * them: Japanese and Chinese, without spaces, are split where a line may break. */
 export function headline(title: string, locale: string): { letters: string[]; start: number }[] {
-  const letters = (text: string) =>
-    [...new Intl.Segmenter(locale, { granularity: 'grapheme' }).segment(text)].map((part) => part.segment)
+  const letters = (text: string) => segments(text, locale, 'grapheme')
   const words: { letters: string[]; start: number }[] = []
   let start = 0
-  for (const { segment } of new Intl.Segmenter(locale, { granularity: 'word' }).segment(title)) {
+  for (const segment of segments(title, locale, 'word')) {
     const parts = letters(segment)
     // Spaces and punctuation go with the word before them (no line starts with them).
     if (words.length && !/\p{L}|\p{N}/u.test(segment)) {
@@ -32,6 +42,14 @@ export function headline(title: string, locale: string): { letters: string[]; st
     start += parts.length
   }
   return words
+}
+
+/** `text`'s sentences, as the language writes them (a banner's title and the line under it, say), without the
+ * empty parts. */
+export function sentences(text: string, locale: string): string[] {
+  return segments(text, locale, 'sentence')
+    .map((part) => part.trim())
+    .filter(Boolean)
 }
 
 /** A banner on the screen from a note's words. */

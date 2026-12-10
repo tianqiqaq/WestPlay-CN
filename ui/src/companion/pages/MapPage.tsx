@@ -2,7 +2,7 @@ import { useContext, useState } from 'react'
 import { hvtMapMessage } from '../../cabin/maps/blockedMap'
 import { Button, Checking, Group, MapProgress, mapOf, Note, Panel, ProfileRow, Row, Switch, Tick } from '../room/parts'
 import { GAME_NAMES, type ProfileCheck, prepareMapsAgain } from '../setup'
-import { banner, WordsContext } from '../room/room'
+import { banner, sentences, WordsContext } from '../room/room'
 import { GLOW, ON_SCREEN, useScreenAt, useTour } from '../room/screen'
 import { list, percent } from '../onboarding/words'
 import type { ProfileMap } from '../useHostStatus'
@@ -35,9 +35,7 @@ export function MapPage(props: PageProps) {
   const [watched, setWatched] = useState(false)
   if (building && !watched) setWatched(true)
   const error = useGameCheck(props)
-  const [hvtTitle, hvtText] = [
-    ...new Intl.Segmenter(words.locale, { granularity: 'sentence' }).segment(hvtMapMessage(code)),
-  ].map((part) => part.segment.trim())
+  const [hvtTitle, hvtText] = sentences(hvtMapMessage(code), words.locale)
 
   useScreenAt(
     'maps',
