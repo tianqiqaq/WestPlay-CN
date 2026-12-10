@@ -171,6 +171,12 @@ fn crop() -> &'static Mutex<(u32, u32)> {
     CROP.get_or_init(|| Mutex::new((0, 0)))
 }
 
+/// The game's strips as the page has them (`left` in its pixels, `bottom` in its rows): the input from the browser
+/// is in the frame's space without them, and the host puts it back into the page's.
+pub fn crop_page() -> (u32, u32) {
+    *crop().lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// The mirror's own crop of the page's strips: `left` across, `bottom` down, both in the page's own pixels/rows.
 static CROP: OnceLock<Mutex<(u32, u32)>> = OnceLock::new();
 

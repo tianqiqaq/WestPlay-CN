@@ -2384,10 +2384,16 @@ fn send_mirror_input(
 /// it's squeezed into, rounded to the nearest; a point past an edge takes the edge's pixel.
 fn mirror_page_point(place: &westplay_shared::PagePlace, x: i32, y: i32) -> POINT {
     let (width, height, rows) = (place.width.max(1), place.height.max(1), place.rows.max(1));
-    let x = (x - place.left as i32).clamp(0, width as i32 - 1);
-    let y = (i64::from(y) - i64::from(place.top)) * i64::from(height) + i64::from(rows) / 2;
-    let y = (y / i64::from(rows)).clamp(0, i64::from(height - 1)) as i32;
-    POINT { x, y }
+    // The browser's point is in the page's own area (mirror::set_crop): the game's strips are put back before the
+    // page's rows it is in, or every tap would land left of and above where it was meant.
+    let (crop_left, crop_bottom) = crate::mirror::crop_page();
+    let crop_rows = crop_bottom.saturating_mul(rows) / height;
+    let shown_rows = rows.saturating_sub(crop_rows).max(1);
+    let shown_height = height.saturating_sub(crop_bottom).max(1);
+    let x = (i64::from(x) + i64::from(crop_left) - i64::from(place.left)).clamp(0, i64::from(width - 1));
+    let y = (i64::from(y) * i64::from(shown_height) + i64::from(shown_rows) / 2) / i64::from(shown_rows);
+    let y = (y - i64::from(place.top)).clamp(0, i64::from(height - 1)) as i32;
+    POINT { x: x as i32, y }
 }
 
 /// Whether the game's plugin is alive, judged by its heartbeat (its frame count) having moved within
@@ -3297,6 +3303,17 @@ pub(crate) fn is_language_tag(tag: &str) -> bool {
 mod tests {
     use super::{PageMessage, PageRouteAction, parse_page_message, screen_message, settings_message};
 
+    #[test]
+    fn the_browsers_point_is_put_back_into_the_page() {
+        let place = westplay_shared::PagePlace { left: 0, top: 0, width: 1280, rows: 720, height: 784 };
+        crate::mirror::set_crop(0, 0);
+        assert_eq!(super::mirror_page_point(&place, 640, 360), windows::Win32::Foundation::POINT { x: 640, y: 392 });
+        // The Scania Smart Dash's strips cut off: a tap near the page's own top-left is that corner, not the frame's.
+        crate::mirror::set_crop(94, 85);
+        assert_eq!(super::mirror_page_point(&place, 0, 0), windows::Win32::Foundation::POINT { x: 94, y: 0 });
+        assert_eq!(super::mirror_page_point(&place, 1186, 642), windows::Win32::Foundation::POINT { x: 1279, y: 699 });
+        crate::mirror::set_crop(0, 0);
+    }
     #[test]
     fn a_language_tag_is_a_language_and_up_to_two_parts() {
         for tag in ["tr", "de", "en-GB", "pt-PT", "es-419", "sr-Latn", "zh-TW", "zh-Hans-CN", "fil"] {
