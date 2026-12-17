@@ -26,6 +26,19 @@ use westplay_host::{
 struct Host {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    /// The frame scale the host runs at (`Config.scale`; 1 = the real cab's 1280×720).
+    scale: f32,
+}
+
+/// What the host is started with, kept so it can be started again at another frame scale (`restart_host`).
+#[derive(Clone)]
+struct HostArgs {
+    open_request: Arc<OpenRequest>,
+    accounts: Arc<AccountRequests>,
+    settings: Arc<SharedSettings>,
+    game: Arc<SetUpGame>,
+    looks: Looks,
+    shown_map: sim::ShownMap,
 }
 
 /// Requests from the companion window to open or close WestPlay on the truck's screen (the cabin page owns
@@ -47,6 +60,8 @@ struct SettingsStore {
 const SHOW_ANYWAY: Duration = Duration::from_secs(8);
 /// How long the app waits for the WebView2 host to tear down before leaving it behind and exiting.
 const HOST_STOP_GRACE: Duration = Duration::from_secs(5);
+/// Set once the app is closing (its host stops for good): nothing starts a host again after that.
+pub(crate) static STOPPING: AtomicBool = AtomicBool::new(false);
 
 /// The companion's page has drawn its first screen: the window shows.
 #[tauri::command]
@@ -322,20 +337,23 @@ fn main() {
                 changed: Arc::default(),
             };
             let shown_map = sim::ShownMap::default();
-            let host = start_host(
-                app.handle(),
-                open_request.clone(),
-                accounts.clone(),
-                shared.clone(),
-                setup.game(),
-                Looks { config_dir: config_dir.clone(), customize_changed: customize.changed.clone() },
-                shown_map.clone(),
-            )?;
+            let host_args = HostArgs {
+                open_request: open_request.clone(),
+                accounts: accounts.clone(),
+                settings: shared.clone(),
+                game: setup.game(),
+                looks: Looks { config_dir: config_dir.clone(), customize_changed: customize.changed.clone() },
+                shown_map: shown_map.clone(),
+            };
+            let host = start_host(app.handle(), &host_args, 1.0)?;
             app.manage(customize);
             app.manage(shown_map);
             app.manage(SettingsStore { file, shared });
             app.manage(setup);
+            app.manage(host_args);
+            app.manage(sim::SimControl::default());
             app.manage(std::sync::Mutex::new(host));
+            sim::watch_game(app.handle());
             update::watch(app.handle());
             Ok(())
         })
@@ -354,6 +372,7 @@ fn main() {
 /// Stops the host, so its WebView2 shuts down cleanly with the app (it quitting, or an update's installer
 /// about to replace it). Once: a stopped host has nothing left to stop.
 fn stop_host(app: &AppHandle) {
+    STOPPING.store(true, Ordering::Relaxed);
     if let Some(host) = app.try_state::<std::sync::Mutex<Host>>() {
         let mut host = host.lock().unwrap_or_else(|e| e.into_inner());
         host.stop.store(true, Ordering::Relaxed);
@@ -376,8 +395,73 @@ fn stop_host(app: &AppHandle) {
     }
 }
 
+/// How long a restart waits for the old host's thread to finish before giving up on it: another host can't start
+/// on the same profile while the old one's browser is still there.
+const HOST_RESTART_GRACE: Duration = Duration::from_secs(15);
+/// How long the browsers of a stopped host are waited for before it starts again at another scale.
+const BROWSERS_STOPPED: Duration = Duration::from_secs(5);
+
+/// The simulated frame scale the host runs at now (1 = the real cab's 1280×720; 1.5 and 2 are simulation only).
+pub(crate) fn host_scale(app: &AppHandle) -> f32 {
+    app.try_state::<std::sync::Mutex<Host>>()
+        .map(|host| host.lock().unwrap_or_else(|e| e.into_inner()).scale)
+        .unwrap_or(1.0)
+}
+
+/// Whether the host's supervisor thread is still running.
+pub(crate) fn host_alive(app: &AppHandle) -> bool {
+    app.try_state::<std::sync::Mutex<Host>>()
+        .map(|host| {
+            host.lock().unwrap_or_else(|e| e.into_inner()).thread.as_ref().is_some_and(|thread| !thread.is_finished())
+        })
+        .unwrap_or(false)
+}
+
+/// Starts the host again at `scale` (1, 1.5 or 2): stops the one running and waits for its thread (and its
+/// WebView2 browsers) to go, then starts a new supervisor at that scale. The supervisor's own restarts (browser
+/// gone, GPU changed) keep the scale. The game may only run with the real cab's 1280×720 (`scale` 1): a larger
+/// scale is refused while the game runs.
+pub(crate) fn restart_host(app: &AppHandle, scale: f32) -> Result<(), String> {
+    if STOPPING.load(Ordering::Relaxed) {
+        return Err("the app is closing".into());
+    }
+    if !matches!(scale, 1.0 | 1.5 | 2.0) {
+        return Err(format!("unsupported simulation resolution scale: {scale}"));
+    }
+    if scale != 1.0 && westplay_setup::game::running() {
+        return Err("the game is running: the simulated cab can only use 1280×720 while the game runs".into());
+    }
+    let args = app.state::<HostArgs>();
+    let host_state = app.state::<std::sync::Mutex<Host>>();
+    let mut host = host_state.lock().unwrap_or_else(|e| e.into_inner());
+    if host.thread.as_ref().is_some_and(|thread| !thread.is_finished()) && host.scale == scale {
+        return Ok(());
+    }
+    host.stop.store(true, Ordering::Relaxed);
+    if let Some(thread) = host.thread.take() {
+        westplay_host::log!("app: restarting the host at scale {scale}");
+        let deadline = Instant::now() + HOST_RESTART_GRACE;
+        while !thread.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !thread.is_finished() {
+            host.thread = Some(thread);
+            return Err("the WestPlay host didn't stop in time to change the simulation resolution".into());
+        }
+        let _ = thread.join();
+        westplay_host::log!("app: the host stopped; waiting for its browser");
+        westplay_host::wait_for_browsers(BROWSERS_STOPPED);
+    }
+    args.shown_map.clear_scale();
+    let next = start_host(app, &args, scale).map_err(|e| format!("couldn't start the host at scale {scale}: {e}"))?;
+    *host = next;
+    westplay_host::log!("app: the host started at scale {scale}");
+    Ok(())
+}
+
 /// What the host needs for the screen's look: where the settings are kept (the cab changes its wallpaper
 /// itself), and the count of changes to the player's wallpapers and icon sets.
+#[derive(Clone)]
 struct Looks {
     config_dir: PathBuf,
     customize_changed: Arc<std::sync::atomic::AtomicU64>,
@@ -399,15 +483,9 @@ const RESTART_DELAY: Duration = Duration::from_secs(1);
 /// How long WebView2's browsers are waited for to go before the host starts on another GPU.
 const BROWSERS_GOING: Duration = Duration::from_secs(10);
 
-fn start_host(
-    app: &AppHandle,
-    open_request: Arc<OpenRequest>,
-    accounts: Arc<AccountRequests>,
-    settings: Arc<SharedSettings>,
-    game: Arc<SetUpGame>,
-    looks: Looks,
-    shown_map: sim::ShownMap,
-) -> Result<Host, Box<dyn std::error::Error>> {
+/// Starts the host (its supervisor thread, which runs the host again if its browser exits or draws on another
+/// GPU) at the frame `scale` (1 = the real cab's 1280×720; 1.5 and 2 are simulation only).
+fn start_host(app: &AppHandle, args: &HostArgs, scale: f32) -> Result<Host, Box<dyn std::error::Error>> {
     let content = cabin_content(app);
     let data_dir = app.path().app_local_data_dir()?;
     let map_builder = setup::map_builder_file(app);
@@ -416,10 +494,16 @@ fn start_host(
         map_builder
             .as_ref()
             .map_or("no map builder: built in WestPlay itself".into(), |file| format!("built by {}", file.display()))
-    );    let stop = Arc::new(AtomicBool::new(false));
-
+    );
+    let stop = Arc::new(AtomicBool::new(false));
     let events = app.clone();
     let thread_stop = stop.clone();
+    let open_request = args.open_request.clone();
+    let accounts = args.accounts.clone();
+    let settings = args.settings.clone();
+    let game = args.game.clone();
+    let looks = args.looks.clone();
+    let shown_map = args.shown_map.clone();
     // The host runs on a thread of its own, started again (on a new thread) if WebView2's browser process
     // exits under it (westplay_host::BrowserGone): the cabin page comes back rather than staying blank. Not
     // endlessly: a browser failing again and again is reported instead.
@@ -437,6 +521,7 @@ fn start_host(
                 let config = Config {
                     width: SCREEN_WIDTH,
                     height: SCREEN_HEIGHT,
+                    scale,
                     content,
                     data_dir,
                     open_request,
@@ -445,7 +530,7 @@ fn start_host(
                     game,
                     map_builder,
                     on_status: Box::new(move |status| {
-                        shown_map.set(status.map_folder.clone());
+                        shown_map.set(status.map_folder.clone(), status.scale);
                         let _ = status_events.emit("host-status", status);
                     }),
                     // The cab's own Settings changed one (its wallpaper): kept, and the companion told.
@@ -497,7 +582,7 @@ fn start_host(
             return;
         }
     })?;
-    Ok(Host { stop, thread: Some(thread) })
+    Ok(Host { stop, thread: Some(thread), scale })
 }
 
 /// The cabin page: from the Vite dev server while developing, from the bundled UI otherwise.

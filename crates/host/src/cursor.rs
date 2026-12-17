@@ -100,20 +100,22 @@ impl Tween {
     }
 }
 
-/// Where the page is on the frame: its left and top (frame pixels) and how much it's squeezed down it (the frame's
-/// rows for each of its pixels): the whole frame, laid out taller and squeezed, or a bus's Gps part's glass
-/// (`westplay_shared::page_place`).
+/// Where the page is on the frame: its left and top (frame pixels), how much it's squeezed down it (the frame's
+/// rows for each of its pixels) and the frame's pixels for each page (CSS) pixel (`scale`): the whole frame, laid
+/// out taller and squeezed, or a bus's Gps part's glass (`westplay_shared::page_place`); `scale` is more than 1
+/// for a simulated cab drawn at a higher resolution (`Config::scale`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     pub left: f32,
     pub top: f32,
     pub squeeze: f32,
+    pub scale: f32,
 }
 
 impl Placement {
     /// The frame's pixel at the page's (`x`, `y`).
     pub fn frame_point(&self, x: f32, y: f32) -> (f32, f32) {
-        (self.left + x, self.top + y * self.squeeze)
+        (self.left + x * self.scale, self.top + y * self.squeeze * self.scale)
     }
 }
 
@@ -357,9 +359,16 @@ impl Painter {
         unsafe {
             let context = &self.context;
             context.BeginDraw();
-            // Page pixels: the page where it is on the frame, squeezed into it.
-            let Placement { left, top, squeeze } = placement;
-            context.SetTransform(&Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: squeeze, M31: left, M32: top });
+            // Page pixels: the page where it is on the frame, squeezed into it, at the frame's pixels each.
+            let Placement { left, top, squeeze, scale } = placement;
+            context.SetTransform(&Matrix3x2 {
+                M11: scale,
+                M12: 0.0,
+                M21: 0.0,
+                M22: squeeze * scale,
+                M31: left,
+                M32: top,
+            });
             // The whole cursor seen as one, fading, and only within its area (under the black corners).
             let within = match look.area {
                 Some(area) => Some(self.within(&area)?),
@@ -566,14 +575,28 @@ mod tests {
     #[test]
     fn a_page_on_a_buss_glass_has_its_points_where_its_glass_is_on_the_frame() {
         // The whole frame, laid out 1280 x 793 (squeezed 720 / 793): straight down, squeezed.
-        let whole = Placement { left: 0.0, top: 0.0, squeeze: 720.0 / 793.0 };
+        let whole = Placement { left: 0.0, top: 0.0, squeeze: 720.0 / 793.0, scale: 1.0 };
         assert_eq!(whole.frame_point(100.0, 793.0), (100.0, 720.0));
         // Oyuncuyusbis' tablet's glass (`westplay_shared::page_place`): the page's corner at (27, 15) on the frame,
         // its 744 rows on 690.
-        let tablet = Placement { left: 27.0, top: 15.0, squeeze: 690.0 / 744.0 };
+        let tablet = Placement { left: 27.0, top: 15.0, squeeze: 690.0 / 744.0, scale: 1.0 };
         assert_eq!(tablet.frame_point(0.0, 0.0), (27.0, 15.0));
         let (x, y) = tablet.frame_point(1226.0, 744.0);
         assert!((x - 1253.0).abs() < 1e-3 && (y - 705.0).abs() < 1e-3, "{x}, {y}");
+    }
+
+    #[test]
+    fn a_scaled_frame_has_every_page_point_scaled_with_it() {
+        // The whole frame at 1.5: laid out 1280 x 793 CSS, the frame 1920 x 1080 (page squeezed 720 / 793
+        // into 1080 rows: 1080 / 793 CSS rows each).
+        let whole = Placement { left: 0.0, top: 0.0, squeeze: 720.0 / 793.0, scale: 1.5 };
+        let (x, y) = whole.frame_point(100.0, 793.0);
+        assert!((x - 150.0).abs() < 1e-3, "{x}");
+        assert!((y - 1080.0).abs() < 1e-3, "{y}");
+        // A glass on the frame at (27, 15) CSS: the frame's pixels at 1.5 are (40.5, 22.5).
+        let tablet = Placement { left: 27.0 * 1.5, top: 15.0 * 1.5, squeeze: 690.0 / 744.0, scale: 1.5 };
+        let (x, y) = tablet.frame_point(0.0, 0.0);
+        assert!((x - 40.5).abs() < 1e-3 && (y - 22.5).abs() < 1e-3, "{x}, {y}");
     }
 
     #[test]
@@ -635,7 +658,7 @@ mod tests {
             press,
             area: None,
         };
-        let placement = Placement { left: 0.0, top: 0.0, squeeze };
+        let placement = Placement { left: 0.0, top: 0.0, squeeze, scale: 1.0 };
         painter.draw(&at(100.0, 1.0, 0.0, 0.0), placement, 1.0).unwrap();
         painter.draw(&at(240.0, PRESSED_SCALE, 1.0, 1.0), placement, 1.0).unwrap();
         painter.draw(&at(330.0, 1.0, 1.0, 0.0), placement, 1.0).unwrap();

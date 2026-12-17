@@ -205,6 +205,10 @@ export interface CompanionWords {
       noMaps: string
       start: string
       stop: string
+      /** The simulated frame's resolution: the label, the real cab's (1280×720), and the higher ones' note. */
+      resolution: string
+      resolutionReal: string
+      resolutionHint: string
       hint: string
       error: string
     }

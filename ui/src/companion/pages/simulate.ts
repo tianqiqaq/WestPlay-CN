@@ -24,6 +24,27 @@ export interface SimState {
   /** Where it started, as the host names it. */
   place: string | null
   error: string | null
+  /** The host's frame scale now (1 = the real cab's 1280×720; 1.5 and 2 are simulation only). */
+  scale: number
+}
+
+/** The frame sizes a simulated cab can run at: the real cab's, and two higher ones for simulation only. */
+export interface SimResolution {
+  /** The host's frame scale (`Config.scale`). */
+  scale: number
+  width: number
+  height: number
+}
+
+export const SIM_RESOLUTIONS: readonly SimResolution[] = [
+  { scale: 1, width: 1280, height: 720 },
+  { scale: 1.5, width: 1920, height: 1080 },
+  { scale: 2, width: 2560, height: 1440 },
+]
+
+/** A resolution's label: the real cab's own words, or (the higher, simulation-only ones) its size. */
+export function simResolutionLabel(resolution: SimResolution, words: { resolutionReal: string }): string {
+  return resolution.scale === 1 ? words.resolutionReal : `${resolution.width}×${resolution.height}`
 }
 
 /** The maps the host has built that a simulated cab can use. */
@@ -36,9 +57,10 @@ export function simState(): Promise<SimState> {
   return call<SimState>('sim_state')
 }
 
-/** Starts the simulation on `map` (its folder); rejects with the host's reason when it can't start. */
-export function simStart(map: string): Promise<SimState> {
-  return call<SimState>('sim_start', { map })
+/** Starts the simulation on `map` (its folder) at `scale` (1, 1.5 or 2; the host restarts at it); rejects with
+ * the host's reason when it can't start. */
+export function simStart(map: string, scale: number): Promise<SimState> {
+  return call<SimState>('sim_start', { map, scale })
 }
 
 /** Stops the simulation. */

@@ -91,10 +91,14 @@ pub enum Content {
 }
 
 /// Host health, reported about once per second.
-#[derive(Clone, Debug, Default, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub webview_version: String,
+    /// The frame's pixels for each page (CSS) pixel this run actually draws at: 1 (1280x720), or more for a
+    /// simulated cab at a higher resolution. A scale asked for is 1 here when a real game runs (its screen takes
+    /// 1280x720 only).
+    pub scale: f32,
     /// The GPU frames are handed to the game on (the game's, once it runs).
     pub adapter: Option<String>,
     /// The GPU the cab is drawn on, and the game's (`None` until the game runs).
@@ -150,6 +154,45 @@ pub struct Status {
     /// The cabin page mirrored on a local port (the player's phone or tablet), as it runs or failed to.
     pub mirror: Option<MirrorStatus>,
     pub error: Option<String>,
+}
+
+impl Default for Status {
+    /// Everything as it starts: and the frame at 1 (1280x720), not 0.
+    fn default() -> Self {
+        Self {
+            webview_version: String::new(),
+            scale: 1.0,
+            adapter: None,
+            cab_adapter: None,
+            game_adapter: None,
+            adapters: Vec::new(),
+            frames_per_second: 0,
+            dropped_total: 0,
+            game_connected: false,
+            game: None,
+            screen_drawing: false,
+            truck_supported: None,
+            coach_speakers: None,
+            game_elevated: false,
+            westplay_open: None,
+            youtube_signed_in: None,
+            youtube_signing_in: false,
+            spotify_signed_in: None,
+            spotify_signing_in: false,
+            apple_music_signed_in: None,
+            apple_music_signing_in: false,
+            qq_music_signed_in: None,
+            qq_music_signing_in: false,
+            netease_music_signed_in: None,
+            netease_music_signing_in: false,
+            map: maps::MapStatus::default(),
+            map_folder: None,
+            map_built: None,
+            profile_maps: Vec::new(),
+            mirror: None,
+            error: None,
+        }
+    }
 }
 
 /// The cabin page's local mirror (mirror.rs): where it serves, how many pages are connected, and why it can't.
@@ -241,8 +284,13 @@ impl OpenRequest {
 }
 
 pub struct Config {
+    /// The page's (CSS) width and height: the cabin page lays out at this size whatever the frame's resolution.
     pub width: u32,
     pub height: u32,
+    /// The frame's pixels for each page (CSS) pixel: 1 (the real cab's 1280x720, the game's screen), or more for
+    /// a simulated cab drawn at a higher resolution (1.5 → 1920x1080, 2 → 2560x1440). Clamped to 1..=4 inside; a
+    /// real game running keeps the frame at 1 (its screen takes 1280x720). Changing it needs a new `run`.
+    pub scale: f32,
     pub content: Content,
     /// WebView2 user data (cache, cookies) lives here.
     pub data_dir: PathBuf,
@@ -272,6 +320,14 @@ struct Pipeline {
     capture: Capture,
 }
 
+/// The frame's pixels for each page (CSS) pixel this run draws at, from `Config::scale` (`requested`, sanitized to
+/// 1..=4): 1 while a real game runs (`game_runs`), whose screen takes frames at 1280x720 only, and whether the
+/// requested scale was ignored for that (to log).
+pub(crate) fn frame_scale(requested: f32, game_runs: bool) -> (f32, bool) {
+    let requested = webview::sanitize_scale(requested);
+    if requested > 1.0 && game_runs { (1.0, true) } else { (requested, false) }
+}
+
 /// Runs until `stop` is set. Blocks the calling thread, which becomes the WebView2 UI thread.
 pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     startup::mark("host: started");
@@ -283,7 +339,26 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     host.pid.store(std::process::id(), Ordering::Release);
     startup::mark("host: game bridge open");
 
-    let stage = Stage::new(config.width, config.height)?;
+    // The frame's pixels for each page (CSS) pixel (`Config::scale`): a simulated cab may draw at more, but the
+    // game's screen takes frames at 1280x720 only. A real game running ignores the scale (its frame stays
+    // 1280x720, logged); `Status::scale` says what this run actually draws at.
+    let game_pid = bridge.bridge().plugin.pid.load(Ordering::Relaxed);
+    let game_runs = game_pid != 0 && is_running(game_pid);
+    let (scale, ignored) = frame_scale(config.scale, game_runs);
+    if ignored {
+        log!(
+            "the game is running: the frame is drawn at 1280x720, not at {}x (the simulated cab's scale is ignored)",
+            webview::sanitize_scale(config.scale)
+        );
+    }
+    if scale > 1.0 {
+        log!("the frame is drawn at {scale}x: {}x{} pixels for a {}x{} page", (config.width as f32 * scale).round(), (config.height as f32 * scale).round(), config.width, config.height);
+    }
+    // The mirror reads the frame's own pixels: its crop is the frame's (below), the viewer's shape the page's.
+    crate::mirror::set_frame_scale(scale);
+
+    let stage = Stage::scaled(config.width, config.height, scale)?;
+    let (frame_width, frame_height) = stage.frame();
     // The GPU the cab is drawn on (graphics.rs): the player's choice, the game's if it's running, or Windows'
     // high-performance one. Every WebView of this run draws on it.
     let mut adapters = graphics::adapters();
@@ -348,6 +423,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut map_shown: (Option<String>, Option<u64>) = (None, None);
     let mut status = Status {
         webview_version: webview.version.clone(),
+        scale,
         cab_adapter: cab_gpu.and_then(|luid| graphics::name_of(luid, &adapters)),
         adapters: adapters.clone(),
         mirror: mirror_status(mirror.as_ref(), &mirror_settings, mirror_error.as_deref()),
@@ -542,6 +618,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut browser_gone = false;
     let mut gpu_changed = false;
     let mut game_liveness = Liveness::default();
+    // Whether a real game starting while the frame is drawn at more than its screen's size was logged.
+    let mut game_while_scaled = false;
     while !stop.load(Ordering::Relaxed) {
         pump_messages();
         host.heartbeat.fetch_add(1, Ordering::Release);
@@ -603,9 +681,10 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         // The cursor drawn over it where the mouse is now, the page squeezed into the frame as it's laid out.
         if let Some(pipeline) = &pipeline {
             let placement = cursor::Placement {
-                left: page_place.left as f32,
-                top: page_place.top as f32,
+                left: page_place.left as f32 * scale,
+                top: page_place.top as f32 * scale,
                 squeeze: page_place.rows as f32 / page_place.height.max(1) as f32,
+                scale,
             };
             pipeline.capture.flush(cursor.look(Instant::now()), placement);
             // Dark over something light, light over something dark: as the frame shows what's under it, whatever
@@ -706,6 +785,18 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         // Checked often so the game is picked up right away when it starts or switches GPU.
         if last_check.elapsed() >= Duration::from_millis(200) {
             last_check = Instant::now();
+            // A real game started while the frame is drawn at more than its screen's size (a simulated cab's
+            // scale): the game's screen takes 1280x720 frames only (the plugin refuses another size, and logs
+            // it); say so here once. A new host run is the app's to make (at 1).
+            if scale > 1.0
+                && !game_while_scaled
+                && is_running(bridge.bridge().plugin.pid.load(Ordering::Relaxed))
+            {
+                game_while_scaled = true;
+                log!(
+                    "a game is running while the frame is drawn at {scale}x: its screen takes 1280x720 frames; the simulated cab's scale needs the game closed"
+                );
+            }
             // The game's window showing or not (minimised, on another desktop): the page pauses its music
             // meanwhile. Without a game, nothing is away. A simulated run (`sim.rs`) counts as a game shown and
             // running.
@@ -770,15 +861,15 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 pipeline = None;
                 generation_counter = generation_counter.wrapping_add(1);
                 let generation = ((std::process::id() & 0x00ff_ffff) << 8) | (generation_counter & 0xff);
-                match build_pipeline(&config, &stage, &bridge, wanted, generation) {
+                match build_pipeline(&stage, &bridge, wanted, generation) {
                     Ok(built) => {
                         startup::mark(if wanted.is_some() {
                             "host: capturing for the game's GPU"
                         } else {
                             "host: capturing (game not seen yet)"
                         });
-                        host.frame_width.store(config.width, Ordering::Relaxed);
-                        host.frame_height.store(config.height, Ordering::Relaxed);
+                        host.frame_width.store(frame_width, Ordering::Relaxed);
+                        host.frame_height.store(frame_height, Ordering::Relaxed);
                         host.frame_generation.store(generation, Ordering::Release);
                         status.adapter = Some(built.gpu.adapter_name.clone());
                         status.error = None;
@@ -3103,15 +3194,16 @@ fn start_spotify<'a>(
 }
 
 fn build_pipeline(
-    config: &Config,
     stage: &Stage,
     bridge: &Arc<BridgeMapping>,
     luid: Option<LUID>,
     generation: u32,
 ) -> Result<Pipeline, Error> {
     let gpu = Gpu::new(luid)?;
-    let shared = Arc::new(SharedFrame::new(&gpu, config.width, config.height, generation)?);
-    let capture = Capture::start(&gpu, &stage.visual()?, shared, bridge.clone())?;
+    // The shared frame is the frame's own pixels (the page's base at the frame's scale): `Stage::frame`.
+    let (width, height) = stage.frame();
+    let shared = Arc::new(SharedFrame::new(&gpu, width, height, generation)?);
+    let capture = Capture::start(&gpu, &stage.visual()?, shared, bridge.clone(), stage.scale())?;
     Ok(Pipeline { gpu, capture })
 }
 
@@ -3497,6 +3589,26 @@ pub(crate) fn is_language_tag(tag: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{PageMessage, PageRouteAction, parse_page_message, screen_message, settings_message};
+
+    #[test]
+    fn the_frame_is_scaled_only_while_no_game_runs() {
+        // A simulated cab's scale: its frame is the page's base size at the scale's pixels.
+        assert_eq!(super::frame_scale(1.5, false), (1.5, false));
+        assert_eq!(super::frame_scale(2.0, false), (2.0, false));
+        assert_eq!(super::frame_scale(1.0, false), (1.0, false));
+        // A real game's screen takes 1280x720 frames: a game running ignores the scale (logged).
+        assert_eq!(super::frame_scale(2.0, true), (1.0, true));
+        assert_eq!(super::frame_scale(1.5, true), (1.0, true));
+        assert_eq!(super::frame_scale(1.0, true), (1.0, false));
+        // Not a number or below 1: 1; above 4: 4.
+        assert_eq!(super::frame_scale(f32::NAN, false), (1.0, false));
+        assert_eq!(super::frame_scale(0.5, false), (1.0, false));
+        assert_eq!(super::frame_scale(10.0, false), (4.0, false));
+        // The status says (camelCase) what the run draws at.
+        let status = super::Status { scale: 1.5, ..Default::default() };
+        let json = serde_json::to_value(&status).expect("JSON");
+        assert_eq!(json["scale"], 1.5);
+    }
 
     #[test]
     fn the_browsers_point_is_put_back_into_the_page() {

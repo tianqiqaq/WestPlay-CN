@@ -126,24 +126,54 @@ pub enum Failure {
     Browser,
 }
 
-/// The frame the thread's WebViews render onto, `width` x `height`: one compositor, and the visual that is
-/// captured, holding each WebView's visual.
+/// The frame the thread's WebViews render onto: one compositor, and the visual that is captured, holding each
+/// WebView's visual. Its size is the page's base (CSS) size at the frame's `scale` pixels each: a simulated cab
+/// may draw at more pixels per page pixel (`Config::scale`) while the page lays out at the base size still.
 pub struct Stage {
     _dispatcher: DispatcherQueueController,
     compositor: Compositor,
-    /// The frame captured.
+    /// The frame captured, `frame` pixels.
     root: ContainerVisual,
     /// What's on the frame (the cabin page, the players), laid out at the page's size and squeezed into the
-    /// frame where the page is taller ([`Stage::set_page_height`]).
+    /// frame where the page is taller ([`Stage::set_page_place`]).
     page: ContainerVisual,
     page_size: PageSize,
+    /// The frame's pixels for each page (CSS) pixel: 1, or more for a simulated cab at a higher resolution.
+    scale: f32,
+    /// The frame's size in pixels (`base` × `scale`, rounded).
+    frame: (u32, u32),
 }
 
-/// The page's size (width, height), as the stage has it now: the players keep their videos within it.
+/// The page's size (width, height), as the stage has it now: the players keep their videos within it (page, CSS
+/// pixels).
 pub type PageSize = Rc<Cell<(u32, u32)>>;
 
+/// The frame's pixels for a page (CSS) size at `scale`: `scale` the frame's pixels per page pixel. Anything not a
+/// finite number of 1 or more is 1, and the most is 4 (a frame `width` x `height` cannot grow without bound).
+pub(crate) fn sanitize_scale(scale: f32) -> f32 {
+    if scale.is_finite() { scale.clamp(1.0, 4.0) } else { 1.0 }
+}
+
+/// The frame's pixels for a page (CSS) size at `scale` (as [`sanitize_scale`] gives it).
+pub(crate) fn frame_pixels(width: u32, height: u32, scale: f32) -> (u32, u32) {
+    let pixels = |base: u32| ((base as f32) * scale).round().max(1.0) as u32;
+    (pixels(width), pixels(height))
+}
+
 impl Stage {
+    /// A stage of a frame `width` x `height` pixels (page size and frame size the same, `scale` 1).
+    #[cfg(test)]
     pub fn new(width: u32, height: u32) -> Result<Self, Error> {
+        Self::scaled(width, height, 1.0)
+    }
+
+    /// A stage whose page is `width` x `height` CSS pixels laid out (and captured) at `scale` pixels each: the
+    /// frame is `round(width * scale)` x `round(height * scale)` pixels. The page still lays out at `width` x
+    /// `height` CSS pixels (`window.innerWidth`), and every WebView placed on the stage takes page pixels,
+    /// scaled by `scale` inside (see [`OffscreenWebView::place`]).
+    pub fn scaled(width: u32, height: u32, scale: f32) -> Result<Self, Error> {
+        let scale = sanitize_scale(scale);
+        let (frame_width, frame_height) = frame_pixels(width, height, scale);
         // Windows.UI.Composition needs a DispatcherQueue on this thread.
         // SAFETY: the options are complete and describe this thread, which has no queue yet (one `Stage` per thread).
         let dispatcher = unsafe {
@@ -155,9 +185,9 @@ impl Stage {
         };
         let compositor = Compositor::new()?;
         let root = compositor.CreateContainerVisual()?;
-        root.SetSize(Vector2 { X: width as f32, Y: height as f32 })?;
+        root.SetSize(Vector2 { X: frame_width as f32, Y: frame_height as f32 })?;
         let page = compositor.CreateContainerVisual()?;
-        page.SetSize(Vector2 { X: width as f32, Y: height as f32 })?;
+        page.SetSize(Vector2 { X: frame_width as f32, Y: frame_height as f32 })?;
         root.Children()?.InsertAtTop(&page)?;
         Ok(Self {
             _dispatcher: dispatcher,
@@ -165,7 +195,19 @@ impl Stage {
             root,
             page,
             page_size: Rc::new(Cell::new((width, height))),
+            scale,
+            frame: (frame_width, frame_height),
         })
+    }
+
+    /// The frame's size in pixels: the page's base size at `scale` pixels each.
+    pub fn frame(&self) -> (u32, u32) {
+        self.frame
+    }
+
+    /// The frame's pixels for each page (CSS) pixel: 1, or more for a simulated cab at a higher resolution.
+    pub fn scale(&self) -> f32 {
+        self.scale
     }
 
     /// The whole frame, for capture.
@@ -190,15 +232,22 @@ impl Stage {
     }
 
     /// Lays what's on the frame out where `place` has it (`westplay_shared::page_place`): `place.width` wide and
-    /// `place.height` tall, on the frame's `place.rows` rows from its `place.left` and `place.top`, squeezed into
-    /// them: a screen the game shows the frame on in another shape stretches it back, and a bus's Gps part shows only
-    /// its glass's part of the frame. The WebViews on it are sized by their owners.
+    /// `place.height` tall (page, CSS pixels), on the frame's `place.rows` rows from its `place.left` and
+    /// `place.top`, squeezed into them: a screen the game shows the frame on in another shape stretches it back,
+    /// and a bus's Gps part shows only its glass's part of the frame. The WebViews on it are sized by their owners.
+    /// The page's pixels are the frame's `scale` each: the page's visual is laid out at `place` × `scale` frame
+    /// pixels, squeezed by `rows` over `height` as before.
     pub fn set_page_place(&self, place: westplay_shared::PagePlace) -> windows::core::Result<()> {
         let (width, height) = (place.width.max(1), place.height.max(1));
-        self.page.SetSize(Vector2 { X: width as f32, Y: height as f32 })?;
+        let scale = self.scale;
+        self.page.SetSize(Vector2 { X: width as f32 * scale, Y: height as f32 * scale })?;
         let squeeze = place.rows as f32 / height as f32;
         self.page.SetScale(windows_numerics::Vector3 { X: 1.0, Y: squeeze, Z: 1.0 })?;
-        self.page.SetOffset(windows_numerics::Vector3 { X: place.left as f32, Y: place.top as f32, Z: 0.0 })?;
+        self.page.SetOffset(windows_numerics::Vector3 {
+            X: place.left as f32 * scale,
+            Y: place.top as f32 * scale,
+            Z: 0.0,
+        })?;
         self.page_size.set((width, height));
         Ok(())
     }
@@ -217,6 +266,9 @@ pub struct OffscreenWebView {
     page_messages: Rc<RefCell<Vec<String>>>,
     /// The worst process failure since last taken (`take_failure`).
     failure: Rc<Cell<Option<Failure>>>,
+    /// The stage's frame pixels for each page (CSS) pixel: the WebView's bounds and visuals are the page's size
+    /// times this, its rasterization scale it too.
+    scale: f32,
     pub version: String,
 }
 
@@ -258,8 +310,10 @@ impl OffscreenWebView {
         environment: ICoreWebView2Environment,
         on_screen: bool,
     ) -> Result<Self, Error> {
+        let scale = stage.scale();
+        let (frame_width, frame_height) = frame_pixels(width, height, scale);
         let root = stage.compositor.CreateContainerVisual()?;
-        root.SetSize(Vector2 { X: width as f32, Y: height as f32 })?;
+        root.SetSize(Vector2 { X: frame_width as f32, Y: frame_height as f32 })?;
 
         // WebView2 needs a parent HWND for focus and DPI; it is never shown. Far off the desktop: WebView2 puts a
         // window of its own over the host's client area and shows it, drawing nothing but taking the clicks
@@ -276,8 +330,8 @@ impl OffscreenWebView {
                 if on_screen { WS_POPUP } else { WS_OVERLAPPEDWINDOW },
                 if on_screen { 0 } else { OFF_THE_DESKTOP },
                 if on_screen { 0 } else { OFF_THE_DESKTOP },
-                if on_screen { 0 } else { width as i32 },
-                if on_screen { 0 } else { height as i32 },
+                if on_screen { 0 } else { frame_width as i32 },
+                if on_screen { 0 } else { frame_height as i32 },
                 None,
                 None,
                 Some(GetModuleHandleW(None)?.into()),
@@ -303,10 +357,11 @@ impl OffscreenWebView {
         // SAFETY: the controller and `root` were made above and are alive; the colour and bounds are plain values.
         unsafe {
             composition.SetRootVisualTarget(&root)?;
-            // Render at exactly width x height regardless of the monitor's DPI.
+            // Render at exactly width x height page (CSS) pixels at the stage's scale pixels each, whatever the
+            // monitor's DPI: the page lays out at `width` x `height`, draws `frame_width` x `frame_height` pixels.
             let controller3: ICoreWebView2Controller3 = controller.cast()?;
             controller3.SetShouldDetectMonitorScaleChanges(false)?;
-            controller3.SetRasterizationScale(1.0)?;
+            controller3.SetRasterizationScale(f64::from(scale))?;
             // Transparent: what the page leaves transparent stays transparent in the frames, and the game's own
             // screen shows through there (the truck's OEM strip around CarPlay).
             controller.cast::<ICoreWebView2Controller2>()?.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
@@ -315,7 +370,7 @@ impl OffscreenWebView {
                 G: 0,
                 B: 0,
             })?;
-            controller.SetBounds(RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 })?;
+            controller.SetBounds(RECT { left: 0, top: 0, right: frame_width as i32, bottom: frame_height as i32 })?;
             controller.SetIsVisible(true)?;
         }
         // SAFETY: the controller was just created and isn't closed.
@@ -375,6 +430,7 @@ impl OffscreenWebView {
             webview,
             page_messages,
             failure,
+            scale,
             version,
         })
     }
@@ -437,13 +493,30 @@ impl OffscreenWebView {
         unsafe { self.webview.Reload() }
     }
 
-    /// Where on the stage the WebView shows, and its size: the page lays itself out at that size.
+    /// Where on the stage the WebView shows, and its size: the page lays itself out at that size (page, CSS
+    /// pixels). Its visual and bounds are that size at the stage's scale pixels each, and its rasterization
+    /// scale, so the page's `window.innerWidth` is `width` and its pixel ratio is the scale.
     pub fn place(&self, x: f32, y: f32, width: u32, height: u32) -> windows::core::Result<()> {
-        self.root.SetOffset(windows_numerics::Vector3 { X: x, Y: y, Z: 0.0 })?;
+        let scale = self.scale;
+        let (frame_width, frame_height) = frame_pixels(width, height, scale);
+        self.root.SetOffset(windows_numerics::Vector3 { X: x * scale, Y: y * scale, Z: 0.0 })?;
         self.root.SetScale(windows_numerics::Vector3 { X: 1.0, Y: 1.0, Z: 1.0 })?;
-        self.root.SetSize(Vector2 { X: width as f32, Y: height as f32 })?;
+        self.root.SetSize(Vector2 { X: frame_width as f32, Y: frame_height as f32 })?;
         // SAFETY: the controller is alive as long as `self`; the bounds are plain values.
-        unsafe { self.controller.SetBounds(RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 }) }
+        unsafe {
+            self.controller.SetBounds(RECT {
+                left: 0,
+                top: 0,
+                right: frame_width as i32,
+                bottom: frame_height as i32,
+            })
+        }
+    }
+
+    /// The stage's frame pixels for each page (CSS) pixel: 1, or more for a simulated cab at a higher
+    /// resolution (`Config::scale`; `Stage::scale`).
+    pub fn frame_scale(&self) -> f32 {
+        self.scale
     }
 
     /// The page laid out large, in the shape of the rectangle `x, y, width, height` of the stage and as big
@@ -706,7 +779,9 @@ impl OffscreenWebView {
         unsafe { self.webview.PostWebMessageAsJson(&HSTRING::from(json)) }
     }
 
-    /// Mouse input for the page, at `point` in page pixels (`data`: wheel delta, or which X button).
+    /// Mouse input for the page, at `point` in page (CSS) pixels (`data`: wheel delta, or which X button). WebView2
+    /// takes the WebView's own (raw) pixels, which the page's are the stage's `scale` of: a simulated cab's scaled
+    /// frame maps them there.
     pub fn send_mouse(
         &self,
         kind: COREWEBVIEW2_MOUSE_EVENT_KIND,
@@ -714,6 +789,11 @@ impl OffscreenWebView {
         data: u32,
         point: POINT,
     ) -> windows::core::Result<()> {
+        let scale = self.scale;
+        let point = POINT {
+            x: (point.x as f32 * scale).round() as i32,
+            y: (point.y as f32 * scale).round() as i32,
+        };
         // SAFETY: the composition controller is alive as long as `self`; plain values only.
         unsafe { self.composition.SendMouseInput(kind, keys, data, point) }
     }
@@ -737,13 +817,17 @@ impl OffscreenWebView {
         }
     }
 
-    /// The WebView's picture cut to its rectangle (`width` x `height`) with its bottom corners rounded by `radius` (0:
-    /// not cut): a web page shown where the cab has round corners (Safari's, at the app's foot) shows nothing past them
-    /// (owner 2026-11-08: a thin strip of the page showed round the corners, the cab's own there see-through).
+    /// The WebView's picture cut to its rectangle (`width` x `height`, page pixels) with its bottom corners rounded
+    /// by `radius` (page pixels; 0: not cut): a web page shown where the cab has round corners (Safari's, at the
+    /// app's foot) shows nothing past them (owner 2026-11-08: a thin strip of the page showed round the corners, the
+    /// cab's own there see-through). The clip is in the WebView root's own (frame) pixels, so the page's sizes are
+    /// the stage's scale of them.
     pub fn round_bottom_corners(&self, width: f32, height: f32, radius: f32) -> windows::core::Result<()> {
         if radius <= 0.0 {
             return self.root.SetClip(None::<&windows::UI::Composition::CompositionClip>);
         }
+        let scale = self.scale;
+        let (width, height, radius) = (width * scale, height * scale, radius * scale);
         let compositor = self.root.Compositor()?;
         let shape = compositor.CreateRoundedRectangleGeometry()?;
         // Its top corners above the picture (not shown): only the bottom ones round it.
@@ -1285,6 +1369,24 @@ mod tests {
             heard.push(ears.iter().take(2).any(|ear| *ear > 0.0005));
         }
         assert_eq!(heard, [true, true, true], "silent through the speakers at some point (a, b, then a again)");
+    }
+
+    #[test]
+    fn a_scaled_frame_is_the_pages_base_size_at_the_scales_pixels() {
+        // The real cab's frame, and the simulated cab's higher resolutions.
+        assert_eq!(frame_pixels(1280, 720, 1.0), (1280, 720));
+        assert_eq!(frame_pixels(1280, 720, 1.5), (1920, 1080));
+        assert_eq!(frame_pixels(1280, 720, 2.0), (2560, 1440));
+        // A page laid out taller (the generic screen's 793 rows), its frame rows scaled too.
+        assert_eq!(frame_pixels(1280, 793, 1.5), (1920, 1190));
+        assert_eq!(frame_pixels(1280, 793, 2.0), (2560, 1586));
+        // The scale is kept within 1..=4, and anything that isn't a number is 1.
+        assert_eq!(sanitize_scale(f32::NAN), 1.0);
+        assert_eq!(sanitize_scale(0.5), 1.0);
+        assert_eq!(sanitize_scale(-2.0), 1.0);
+        assert_eq!(sanitize_scale(1.5), 1.5);
+        assert_eq!(sanitize_scale(9.0), 4.0);
+        assert_eq!(frame_pixels(1280, 720, sanitize_scale(0.25)), (1280, 720));
     }
 
     #[test]

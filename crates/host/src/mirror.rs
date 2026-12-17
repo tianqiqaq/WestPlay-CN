@@ -129,7 +129,25 @@ static INPUTS: OnceLock<Mutex<VecDeque<InputEvent>>> = OnceLock::new();
 
 /// The page as the game has it laid out, and the rows its frame carries it in (`PagePlace`): the viewer draws the
 /// frame at the page's own shape, so the phone's picture is the truck's screen's and not a squashed copy of it.
+/// These are the page's logical (CSS) sizes: the frame may be drawn at more pixels each (`FRAME_SCALE`), the
+/// viewer's shape and pointer space stay the page's.
 static PAGE: OnceLock<Mutex<(u32, u32, u32)>> = OnceLock::new();
+
+/// The frame's pixels for each page (CSS) pixel: 1, or more for a simulated cab drawn at a higher resolution
+/// (`Config::scale`; the host sets it once per run). The frame a viewer reads back is that much bigger, its
+/// crop in the frame's own pixels.
+static FRAME_SCALE: OnceLock<Mutex<f32>> = OnceLock::new();
+
+/// Sets the frame's pixels for each page (CSS) pixel (from `Config::scale`; see `FRAME_SCALE`).
+pub fn set_frame_scale(scale: f32) {
+    *FRAME_SCALE.get_or_init(|| Mutex::new(1.0)).lock().unwrap_or_else(|e| e.into_inner()) =
+        if scale.is_finite() { scale.clamp(1.0, 4.0) } else { 1.0 };
+}
+
+/// The frame's pixels for each page (CSS) pixel.
+fn frame_scale() -> f32 {
+    *FRAME_SCALE.get_or_init(|| Mutex::new(1.0)).lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn page() -> &'static Mutex<(u32, u32, u32)> {
     PAGE.get_or_init(|| Mutex::new((FRAME_WIDTH, FRAME_HEIGHT, FRAME_HEIGHT)))
@@ -151,14 +169,19 @@ fn page_shape() -> (u32, u32, u32) {
     (width - left, height - bottom, rows.saturating_sub(bottom_rows).max(1))
 }
 
-/// The game's strips in the frame's pixels: the left across, the bottom down (0, 0 for none): what the mirror
-/// reads back, the rest of the frame cut off.
+/// The game's strips in the frame's own pixels: the left across, the bottom down (0, 0 for none): what the mirror
+/// reads back, the rest of the frame cut off. The crop the host gives (`set_crop`) is the page's (CSS) pixels and
+/// rows; the frame's are `FRAME_SCALE` of those (a simulated cab drawn at more pixels each).
 pub fn crop_frame() -> (u32, u32) {
     let (width, height, rows) = *page().lock().unwrap_or_else(|e| e.into_inner());
     let (left, bottom) = *crop().lock().unwrap_or_else(|e| e.into_inner());
+    let scale = f64::from(frame_scale());
     let left = left.min(width.saturating_sub(1));
-    let bottom_rows = ((u64::from(bottom) * u64::from(rows)) / u64::from(height.max(1))) as u32;
-    (left, bottom_rows.min(rows.saturating_sub(1)))
+    let frame_width = (f64::from(FRAME_WIDTH) * scale).round().max(1.0) as u32;
+    let frame_rows = (f64::from(rows) * scale).round().max(1.0) as u32;
+    let left = ((f64::from(left) * scale).round() as u32).min(frame_width.saturating_sub(1));
+    let bottom_rows = (f64::from(bottom) * f64::from(rows) * scale / f64::from(height.max(1))).round() as u32;
+    (left, bottom_rows.min(frame_rows.saturating_sub(1)))
 }
 
 /// How much of the page the game's own strips take (0, 0 when there are none): `left` in the page's pixels,
@@ -460,8 +483,8 @@ const VIEWER: &str = r##"<!doctype html>
 <meta name="theme-color" content="#000000">
 <title>WestPlay</title>
 <style>
-html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;cursor:none}
-canvas{position:fixed;cursor:none;pointer-events:auto;background:#000}
+html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;cursor:default}
+canvas{position:fixed;cursor:default;pointer-events:auto;background:#000}
 #hint{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.5em;color:#9aa4ad;font:15px/1.5 system-ui,sans-serif;text-align:center;pointer-events:none}
 #hint[hidden]{display:none}
 </style>
@@ -765,7 +788,7 @@ mod tests {
         assert!(VIEWER.contains("/api/input"), "the mouse it sends");
         assert!(VIEWER.contains("<canvas id=\"frame\">"), "the picture drawn as it comes");
         assert!(VIEWER.contains("createImageBitmap"), "a frame decoded off the drawing");
-        assert!(VIEWER.contains("cursor:none"), "no second cursor over the frame's own");
+        assert!(!VIEWER.contains("cursor:none"), "the browser's own pointer shows (Sim: no frame cursor)");
         assert!(VIEWER.contains("width=device-width"), "a phone's own width");
     }
 
@@ -777,6 +800,24 @@ mod tests {
         assert_eq!(page_shape(), (1280, 793, 720));
         set_page(0, 0, 0);
         assert_eq!(page_shape(), (1, 1, 1));
+        set_page(FRAME_WIDTH, FRAME_HEIGHT, FRAME_HEIGHT);
+    }
+
+    #[test]
+    fn the_frames_crop_is_in_the_scaled_frames_own_pixels() {
+        // The Scania Smart Dash's strips: a page laid out 1280 x 784 in the frame's 720 rows.
+        set_page(1280, 784, 720);
+        set_crop(94, 85);
+        // At 1.5x the viewer's shape is still the page's (CSS) shape; the crop is the frame's own pixels (the
+        // left 94 CSS across is 141 of the frame's, the bottom 85 rows 117 of its 1080).
+        set_frame_scale(1.5);
+        assert_eq!(page_shape(), (1186, 699, 642));
+        assert_eq!(crop_frame(), (141, 117));
+        set_frame_scale(2.0);
+        assert_eq!(page_shape(), (1186, 699, 642));
+        assert_eq!(crop_frame(), (188, 156));
+        set_frame_scale(1.0);
+        set_crop(0, 0);
         set_page(FRAME_WIDTH, FRAME_HEIGHT, FRAME_HEIGHT);
     }
 

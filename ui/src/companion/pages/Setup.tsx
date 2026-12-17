@@ -7,8 +7,10 @@ import { checkGame, GAME_KINDS, GAME_NAMES, type GameInfo, type InstallReport, i
 import { allChecked, type PageProps, useGameCheck } from './page'
 import {
   defaultSimMap,
+  SIM_RESOLUTIONS,
   simErrors,
   simMaps,
+  simResolutionLabel,
   simStart,
   simState,
   simStatusText,
@@ -39,6 +41,7 @@ export function Setup(props: PageProps) {
   const [simMapsList, setSimMapsList] = useState<SimMap[] | null>(null)
   const [sim, setSim] = useState<SimState | null>(null)
   const [simMap, setSimMap] = useState<string | null>(null)
+  const [simScale, setSimScale] = useState(1)
   const [simBusy, setSimBusy] = useState(false)
   const [simActionError, setSimActionError] = useState<string | null>(null)
   const games = setup.games
@@ -64,6 +67,9 @@ export function Setup(props: PageProps) {
         (next) => {
           if (!active) return
           setSim(next)
+          // The host's scale, when it's the running sim or the host was left at a larger one; otherwise the
+          // player's own choice stays while they pick one (the host is still at the real cab's 1).
+          if (next.active || next.scale !== 1) setSimScale(next.scale)
         },
         () => {},
       )
@@ -135,10 +141,11 @@ export function Setup(props: PageProps) {
     if (!simMap || simBusy || sim?.active) return
     setSimBusy(true)
     setSimActionError(null)
-    void simStart(simMap)
+    void simStart(simMap, simScale)
       .then(
         (next) => {
           setSim(next)
+          setSimScale(next.scale)
           setSimActionError(null)
         },
         (e: unknown) => setSimActionError(String(e)),
@@ -154,6 +161,7 @@ export function Setup(props: PageProps) {
       .then(
         (next) => {
           setSim(next)
+          setSimScale(next.scale)
           setSimActionError(null)
         },
         (e: unknown) => setSimActionError(String(e)),
@@ -270,6 +278,25 @@ export function Setup(props: PageProps) {
                 ))}
               </select>
             ) : undefined
+          }
+        />
+        <Row
+          title={w.sim.resolution}
+          detail={w.sim.resolutionHint}
+          accessory={
+            <select
+              className="cp-sim-map"
+              value={String(simScale)}
+              disabled={simBusy || simStatus.active}
+              aria-label={w.sim.resolution}
+              onChange={(event) => setSimScale(Number(event.target.value))}
+            >
+              {SIM_RESOLUTIONS.map((resolution) => (
+                <option key={resolution.scale} value={String(resolution.scale)}>
+                  {simResolutionLabel(resolution, w.sim)}
+                </option>
+              ))}
+            </select>
           }
         />
         <div className="cp-sim-actions">
