@@ -12,10 +12,12 @@ import { MapView } from './MapView'
  */
 export function MapSplit({ interactive = false }: { interactive?: boolean }) {
   const junction = useJunctionShown()
+  // In the Maps app the junction view is a card under the turn banner (MapView.tsx), not a split of the map.
+  if (interactive) return <MapView interactive />
   return (
     <div className="map-split" data-junction={junction ? '' : undefined}>
       <JunctionView />
-      <MapView interactive={interactive} />
+      <MapView />
     </div>
   )
 }

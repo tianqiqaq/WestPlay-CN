@@ -2,6 +2,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { formatGameTime, formatTripDistance, formatTripTime, roadSpeed } from '../../shared/format'
 import { hvtMapMessage } from '../maps/blockedMap'
 import { GuidanceCard } from '../maps/GuidanceCard'
+import { JunctionView } from './JunctionView'
 import { DashboardMapControls, MapControls } from '../maps/MapControls'
 import { MapSearch } from '../maps/MapSearch'
 import { nextStop } from '../maps/nextStop'
@@ -86,7 +87,12 @@ export function MapView({ interactive = false }: { interactive?: boolean }) {
               {speed > 0 && <div className={`speed-badge${limit > 0 && speed > limit ? ' over' : ''}`}>{speed}</div>}
             </div>
           </div>
-          {interactive && <GuidanceCard variant="banner" />}
+          {interactive && (
+            <div className="guidance-stack">
+              <GuidanceCard variant="banner" />
+              <JunctionView variant="overlay" />
+            </div>
+          )}
           {data && interactive && <MapControls />}
           {data && !interactive && <DashboardMapControls />}
           {data && interactive && <MapSearch />}

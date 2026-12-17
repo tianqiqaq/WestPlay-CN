@@ -36,8 +36,9 @@ function JunctionDistance() {
   return words ? <span className="junction-distance">{words}</span> : null
 }
 
-/** The junction ahead, in the map's split (`null` outside its panel: no route, or the turn far or past). */
-export function JunctionView() {
+/** The junction ahead, in the map's split (`null` outside its panel: no route, or the turn far or past); `overlay`:
+ * a card under the Maps app's turn banner (MapView.tsx), the banner's own width, 16:9. */
+export function JunctionView({ variant = 'split' }: { variant?: 'split' | 'overlay' }) {
   const { show, step, maneuver, following } = useLive(useShallow(junctionCardOf))
   const route = useLive((state) => state.route)
   const data = useMapData()
@@ -53,10 +54,10 @@ export function JunctionView() {
   // The map, once there's a junction to show and a map to draw. Made with the appearance it opens in;
   // another appearance makes another map (a handful of times a drive: night falls, headlights go on).
   useEffect(() => {
-    if (!shown || !data || !host.current) return
+    if (!shown || !visible || !data || !host.current) return
     const element = host.current
     return attachJunctionMap(element, { appearance, data })
-  }, [shown, data, appearance])
+  }, [shown, visible, data, appearance])
 
   // The junction to show: a new turn, a new route, a new map (the map is made again with its data), or the
   // panel coming and going. The distance is the one it opens with: the badge follows the GPS's figure, and the
@@ -82,6 +83,18 @@ export function JunctionView() {
   // The last card closed: nothing of the junction is wanted any more.
   useEffect(() => () => showJunction(null), [])
 
+  if (variant === 'overlay') {
+    // A card under the banner: nothing at all while no turn is near, so the map has its whole room.
+    if (!visible) return null
+    return (
+      <div className="junction-overlay">
+        <div className="junction" role="group" aria-label="Junction">
+          <div ref={host} className="junction-map" aria-hidden />
+          {following && <JunctionDistance />}
+        </div>
+      </div>
+    )
+  }
   return (
     <div className="junction-slot" aria-hidden={!visible}>
       <div className="junction" role="group" aria-label="Junction">

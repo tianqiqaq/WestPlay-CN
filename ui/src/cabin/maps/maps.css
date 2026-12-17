@@ -315,6 +315,24 @@
   font-weight: 600;
 }
 
+/* In the Maps app: a banner over the map's top left, and the junction view under it (JunctionView.tsx `overlay`),
+   both the banner's own width: the stack is as wide as the banner asks for (up to its max), the card stretches to
+   it. The map is never squeezed: the card floats over it, and is no box at all while no turn is near. */
+.guidance-stack {
+  position: absolute;
+  left: 22px;
+  top: 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  width: fit-content;
+  max-width: min(520px, 56%);
+}
+.guidance-stack .guidance-banner {
+  position: static;
+  max-width: 100%;
+}
 /* In the Maps app: a banner over the map's top left. */
 .guidance-banner {
   position: absolute;
@@ -326,6 +344,22 @@
   display: flex;
   flex-direction: column;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+}
+/* The junction card under the banner (JunctionView.tsx `overlay`): the banner's width, 16:9, its map the card's
+   whole. Over the map, not squeezing it. */
+.junction-overlay {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--panel-radius);
+  overflow: hidden;
+  box-shadow: var(--shadow-raised-large);
+  background: #0b0b0d;
+}
+.junction-overlay .junction {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
 }
 
 /* Search (MapSearch.tsx): a round button over the map's top left, opening the search panel there. Dark glass
