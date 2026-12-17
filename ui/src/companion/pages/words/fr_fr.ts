@@ -181,6 +181,22 @@ export const words: CompanionWords = {
     languageAutomaticDetail: 'Langue du jeu : {name}',
     languageNote:
       'WestPlay utilise cette langue sur l’écran du camion et dans cette fenêtre. Les noms de lieux sur la carte restent dans la langue du jeu.',
+    sim: {
+      title: 'Debug: Simulate the cab',
+      sub: 'Drive WestPlay without the game: pick a map WestPlay has built for the simulated cab.',
+      status: 'Status',
+      running: 'Running',
+      stopped: 'Not running',
+      startAt: 'Starting point',
+      garage: 'Your main garage ({place})',
+      service: 'A random service station ({place})',
+      map: 'Map',
+      noMaps: 'No maps built yet.',
+      start: 'Start simulation',
+      stop: 'Stop simulation',
+      hint: 'After starting, open the Browser mirror to watch the cab: enable the mirror on the Browser page and use the address with its port. You don’t need to start the game.',
+      error: 'Simulation error',
+    },
   },
   tutorial: {
     intro: {

@@ -38,6 +38,7 @@ mod safari;
 #[cfg(test)]
 mod gpu_contention;
 pub mod settings;
+pub mod sim;
 mod signin;
 pub mod speakers;
 mod spotify;
@@ -408,6 +409,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     // moment the player gets in (`speakers::coach`: its model and axles; never the save).
     let mut coach_sets: Option<(Vec<speakers::Speaker>, Vec<speakers::Speaker>)> = None;
     let mut player_messages: Vec<String> = Vec::new();
+    // The player's latest save as `PlayerWatch` read it (its headquarters' garage is a simulated run's start),
+    // and whether a save has been read at all (a simulated run waits for it a little, then starts without it).
+    let mut last_player: Option<Player> = None;
+    let mut player_known = false;
+    // Whether the simulated run was active on the last turn, to tell its start and stop, and the game's own
+    // map (kept apart from the map shown, which the run replaces while it goes; `sim.rs`).
+    let mut sim_was_active = false;
+    let mut real_map: (Option<String>, Option<u64>) = (None, None);
     // The game's GPS route, and the truck's progress along it, kept to send again when the page reloads.
     let route_watch = RouteWatch::start(bridge.clone(), map_watch.played.clone());
     // The host's number for the route shown (`route::RouteUpdate::Route`).
@@ -532,6 +541,51 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         // Set for this turn when the game has just closed: every web player closes, as its WebView failing
         // closes it (below), the page told so.
         let mut players_closing = false;
+        // A simulated game run (`sim.rs`): a requested start is carried out here, where the player's save (its
+        // headquarters' garage) and the maps folder are known. While it runs, the checks and the 50 ms block
+        // below take the game, its telemetry, screen layout, map and truck from it instead of the plugin.
+        let sim_active = sim::turn(
+            &maps_dir,
+            last_player.as_ref().and_then(|player| player.garages.headquarters.as_deref()),
+            player_known,
+        );
+        if sim_active && !sim_was_active {
+            // A game is on: WestPlay on the truck's screen (it may have been handed back to the game's own), the
+            // game's window showing, no job, and the save's garages and the rest again. What the page would get
+            // from the checks below when a page loads meanwhile (`ready`) is sent here too.
+            game_running = true;
+            game_shown = true;
+            last_telemetry = None;
+            last_truck = None;
+            last_layout = None;
+            let _ = webview.post_json(&game_shown_message(true));
+            let _ = webview.post_json(&game_message(true));
+            let _ = webview.post_json(&westplay_message(true));
+            if status.westplay_open != Some(true) {
+                status.westplay_open = Some(true);
+                (config.on_status)(&status);
+            }
+            let job = JobInfo::default();
+            last_job = Some(job);
+            let _ = webview.post_json(&serde_json::json!({ "type": "job", "data": job }).to_string());
+            for message in &player_messages {
+                let _ = webview.post_json(message);
+            }
+        } else if !sim_active && sim_was_active {
+            // The game's own truck comes back (none: the page forgets the simulated one).
+            let truck = bridge.bridge().plugin.truck.read().unwrap_or_default();
+            last_truck = Some(truck);
+            let _ = webview.post_json(&serde_json::json!({ "type": "truck", "data": truck }).to_string());
+            // The simulation was the only game (no game process now): tell the page right away, as the game's
+            // closing does, and its web players close; the map, layout and game checks below follow as ever.
+            if game_running && !is_running(bridge.bridge().plugin.pid.load(Ordering::Relaxed)) {
+                game_running = false;
+                players_closing = true;
+                log!("the simulated game closed: its web players are closed");
+                let _ = webview.post_json(&game_message(false));
+            }
+        }
+        sim_was_active = sim_active;
         // A captured frame that came before its turn goes out now that it's due.
         // The cursor drawn over it where the mouse is now, the page squeezed into the frame as it's laid out.
         if let Some(pipeline) = &pipeline {
@@ -640,13 +694,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         if last_check.elapsed() >= Duration::from_millis(200) {
             last_check = Instant::now();
             // The game's window showing or not (minimised, on another desktop): the page pauses its music
-            // meanwhile. Without a game, nothing is away.
-            let shown = is_shown(bridge.bridge().plugin.pid.load(Ordering::Relaxed));
+            // meanwhile. Without a game, nothing is away. A simulated run (`sim.rs`) counts as a game shown and
+            // running.
+            let shown = sim::active() || is_shown(bridge.bridge().plugin.pid.load(Ordering::Relaxed));
             if shown != game_shown {
                 game_shown = shown;
                 let _ = webview.post_json(&game_shown_message(shown));
             }
-            let running = is_running(bridge.bridge().plugin.pid.load(Ordering::Relaxed));
+            let running = sim::active() || is_running(bridge.bridge().plugin.pid.load(Ordering::Relaxed));
             if running != game_running {
                 game_running = running;
                 if !running {
@@ -919,21 +974,27 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         }
 
         while let Ok(update) = map_watch.updates.try_recv() {
-            if map_shown != (update.folder.clone(), update.built) {
-                map_shown = (update.folder.clone(), update.built);
-                let _ = webview.post_json(&maps::map_message(map_shown.0.as_deref(), map_shown.1));
-                (status.map_folder, status.map_built) = map_shown.clone();
-                (config.on_status)(&status);
-            }
+            // The game's own map (the simulated run's takes its place while it runs, below).
+            real_map = (update.folder.clone(), update.built);
             if status.map != update.status || status.profile_maps != update.profiles {
                 status.map = update.status;
                 status.profile_maps = update.profiles;
                 (config.on_status)(&status);
             }
         }
+        // The map the cab shows: the simulated run's while it runs (`sim.rs`), the game's otherwise.
+        let wanted_map = if sim::active() { (sim::map_folder(), sim::built()) } else { real_map.clone() };
+        if map_shown != wanted_map {
+            map_shown = wanted_map;
+            let _ = webview.post_json(&maps::map_message(map_shown.0.as_deref(), map_shown.1));
+            (status.map_folder, status.map_built) = map_shown.clone();
+            (config.on_status)(&status);
+        }
 
         while let Ok(player) = player_watch.updates.try_recv() {
             player_messages = player_messages_for(&player);
+            last_player = Some(player);
+            player_known = true;
             for message in &player_messages {
                 let _ = webview.post_json(message);
             }
@@ -2192,15 +2253,23 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             let plugin = &bridge.bridge().plugin;
             // A write the game never finished (it crashed in the middle) reads as nothing: nothing to send. A
             // game that closed leaves its last telemetry behind: not sent (a page reloading would power on).
-            if game_running
-                && let Some(telemetry) = plugin.telemetry.read()
+            // A simulated run (`sim.rs`) sends its own telemetry and truck instead of the game's.
+            let telemetry = if sim::active() {
+                Some(sim::telemetry())
+            } else if game_running {
+                plugin.telemetry.read()
+            } else {
+                None
+            };
+            if let Some(telemetry) = telemetry
                 && last_telemetry != Some(telemetry)
             {
                 last_telemetry = Some(telemetry);
                 let message = serde_json::json!({ "type": "telemetry", "data": telemetry });
                 let _ = webview.post_json(&message.to_string());
             }
-            if let Some(truck) = plugin.truck.read()
+            let truck = if sim::active() { Some(sim::truck()) } else { plugin.truck.read() };
+            if let Some(truck) = truck
                 && last_truck != Some(truck)
             {
                 if truck != TruckInfo::default() {
@@ -2209,7 +2278,15 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 last_truck = Some(truck);
                 // A bus's Gps part: its glass is the truck's (the layout the same).
                 if let Some(layout) = last_layout {
-                    place_page(layout, last_truck.as_ref(), &mut page_place, &stage, &webview, &mut pointer);
+                    place_page(
+                        layout,
+                        (config.width, config.height),
+                        last_truck.as_ref(),
+                        &mut page_place,
+                        &stage,
+                        &webview,
+                        &mut pointer,
+                    );
                     apply_mirror_crop(layout, config.settings.get().screen.truck_strip);
                 }
                 coach_sets = speakers::coach(truck.id.as_str(), truck.axles).map(|coach| {
@@ -2233,19 +2310,30 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 let message = serde_json::json!({ "type": "truck", "data": truck });
                 let _ = webview.post_json(&message.to_string());
             }
-            if let Some(job) = plugin.job.read()
+            // The simulated run has no job: the game's (a closed game's leftover) isn't shown then.
+            let job = if sim::active() { None } else { plugin.job.read() };
+            if let Some(job) = job
                 && last_job != Some(job)
             {
                 last_job = Some(job);
                 let message = serde_json::json!({ "type": "job", "data": job });
                 let _ = webview.post_json(&message.to_string());
             }
-            let layout = plugin.screen_layout.load(Ordering::Acquire);
+            // The simulated run lays the page out on the generic screen layout (`sim.rs`).
+            let layout = if sim::active() { sim::layout() } else { plugin.screen_layout.load(Ordering::Acquire) };
             if last_layout != Some(layout) {
                 last_layout = Some(layout);
                 // The page in the shape the game shows it in on this screen (none drawn yet: as it was), before
                 // the page hears of the screen and lays itself out for it.
-                place_page(layout, last_truck.as_ref(), &mut page_place, &stage, &webview, &mut pointer);
+                place_page(
+                    layout,
+                    (config.width, config.height),
+                    last_truck.as_ref(),
+                    &mut page_place,
+                    &stage,
+                    &webview,
+                    &mut pointer,
+                );
                 apply_mirror_crop(layout, config.settings.get().screen.truck_strip);
                 let _ = webview.post_json(&screen_message(layout));
             }
@@ -2960,14 +3048,18 @@ fn apply_mirror_crop(layout: u32, strip: settings::TruckStrip) {
 
 fn place_page(
     layout: u32,
+    frame: (u32, u32),
     truck: Option<&TruckInfo>,
     placed: &mut westplay_shared::PagePlace,
     stage: &Stage,
     webview: &OffscreenWebView,
     pointer: &mut Pointer,
 ) {
-    let Some(index) = (layout as usize).checked_sub(1) else { return };
-    let place = westplay_shared::page_place(index, truck.map_or("", |truck| truck.id.as_str()));
+    // No screen drawn yet (or a simulated run just stopped): the page takes the whole frame, as it starts.
+    let place = match (layout as usize).checked_sub(1) {
+        Some(index) => westplay_shared::page_place(index, truck.map_or("", |truck| truck.id.as_str())),
+        None => westplay_shared::PagePlace { left: 0, top: 0, width: frame.0, rows: frame.1, height: frame.1 },
+    };
     if place == *placed {
         return;
     }

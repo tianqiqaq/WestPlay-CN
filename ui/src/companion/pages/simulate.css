@@ -1,0 +1,28 @@
+/* Simulation (Setup page, debug): its map picker and the start/stop button. */
+
+/* A map of the host's, in a row's accessory. */
+.cp-sim-map {
+  flex-shrink: 0;
+  max-width: 170px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--fill-strong);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.cp-sim-map:disabled {
+  opacity: 0.4;
+}
+
+/* The button under the rows: full width, inside the group's capsule. */
+.cp-sim-actions {
+  display: flex;
+  padding: 10px 14px;
+}
+
+.cp-sim-actions .ob-button {
+  flex: 1;
+}

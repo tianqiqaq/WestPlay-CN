@@ -6,6 +6,7 @@
 mod customize;
 mod maps;
 mod setup;
+mod sim;
 mod update;
 
 use std::path::PathBuf;
@@ -290,7 +291,11 @@ fn main() {
             setup::finish_setup,
             setup::uninstall_from_game,
             setup::remove_data,
-            setup::leave_pc
+            setup::leave_pc,
+            sim::sim_maps,
+            sim::sim_state,
+            sim::sim_start,
+            sim::sim_stop
         ])
         .setup(move |app| {
             westplay_host::startup::mark("app: window set up");
@@ -316,6 +321,7 @@ fn main() {
                 dir: app.path().app_local_data_dir()?.join(westplay_host::customize::FOLDER),
                 changed: Arc::default(),
             };
+            let shown_map = sim::ShownMap::default();
             let host = start_host(
                 app.handle(),
                 open_request.clone(),
@@ -323,8 +329,10 @@ fn main() {
                 shared.clone(),
                 setup.game(),
                 Looks { config_dir: config_dir.clone(), customize_changed: customize.changed.clone() },
+                shown_map.clone(),
             )?;
             app.manage(customize);
+            app.manage(shown_map);
             app.manage(SettingsStore { file, shared });
             app.manage(setup);
             app.manage(std::sync::Mutex::new(host));
@@ -398,6 +406,7 @@ fn start_host(
     settings: Arc<SharedSettings>,
     game: Arc<SetUpGame>,
     looks: Looks,
+    shown_map: sim::ShownMap,
 ) -> Result<Host, Box<dyn std::error::Error>> {
     let content = cabin_content(app);
     let data_dir = app.path().app_local_data_dir()?;
@@ -423,6 +432,7 @@ fn start_host(
             let status_events = events.clone();
             let (settings_events, settings_dir) = (events.clone(), looks.config_dir.clone());
             let customize_changed = looks.customize_changed.clone();
+            let shown_map = shown_map.clone();
             let run = std::thread::Builder::new().name("westplay-host".into()).spawn(move || {
                 let config = Config {
                     width: SCREEN_WIDTH,
@@ -435,6 +445,7 @@ fn start_host(
                     game,
                     map_builder,
                     on_status: Box::new(move |status| {
+                        shown_map.set(status.map_folder.clone());
                         let _ = status_events.emit("host-status", status);
                     }),
                     // The cab's own Settings changed one (its wallpaper): kept, and the companion told.

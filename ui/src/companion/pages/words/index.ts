@@ -12,6 +12,10 @@
  * for it. Every other language carries the English words there, waiting to be translated; its own language's
  * words are already in place around it. Serbian Latin, Spanish (Latin America), French (Canada), Silesian and
  * British English are made from their base language, so they take the same English mirror words.
+ *
+ * The Setup page's debug group (`setup.sim`) is newer still: English (`en_us`), Simplified Chinese (`zh_cn`) and
+ * Traditional Chinese (`zh_tw`) have real words; every other language carries the English words there, waiting
+ * to be translated (the five derived languages above take their base language's).
  */
 export interface CompanionWords {
   sections: Record<SectionId, string>
@@ -185,6 +189,25 @@ export interface CompanionWords {
     languageAutomatic: string
     languageAutomaticDetail: string
     languageNote: string
+    /** Debug: the simulated cab (the Setup page's debug group, `simulate.ts`). `{place}`: where it started. */
+    sim: {
+      title: string
+      sub: string
+      status: string
+      running: string
+      stopped: string
+      startAt: string
+      /** `{place}`: the player's main garage. */
+      garage: string
+      /** `{place}`: a service station. */
+      service: string
+      map: string
+      noMaps: string
+      start: string
+      stop: string
+      hint: string
+      error: string
+    }
   }
   uninstall: UninstallWords
   tutorial: TutorialWords
@@ -346,15 +369,7 @@ export interface TutorialWords {
 }
 
 export type SectionId =
-  | 'screen'
-  | 'mirror'
-  | 'controls'
-  | 'customize'
-  | 'accounts'
-  | 'map'
-  | 'setup'
-  | 'about'
-  | 'support'
+  'screen' | 'mirror' | 'controls' | 'customize' | 'accounts' | 'map' | 'setup' | 'about' | 'support'
 
 const WORDS: Record<string, CompanionWords> = Object.fromEntries(
   Object.entries(import.meta.glob<CompanionWords>('./[a-z][a-z]_[a-z][a-z].ts', { eager: true, import: 'words' })).map(

@@ -174,6 +174,22 @@ export const words: CompanionWords = {
     languageAutomatic: '自动',
     languageAutomaticDetail: '游戏语言：{name}',
     languageNote: 'WestPlay 会在卡车屏幕和此窗口中使用此语言。地图上的地名仍使用游戏语言。',
+    sim: {
+      title: '调试：模拟车机',
+      sub: '不用开游戏也能运行 WestPlay：选择 WestPlay 已生成的一张地图，供模拟车机使用。',
+      status: '状态',
+      running: '运行中',
+      stopped: '未运行',
+      startAt: '起始位置',
+      garage: '玩家主车库（{place}）',
+      service: '随机服务站（{place}）',
+      map: '地图',
+      noMaps: '还没有生成地图',
+      start: '开始模拟',
+      stop: '停止模拟',
+      hint: '启动后用“浏览器”镜像查看车机：在“浏览器”页启用镜像，打开带端口的地址。不用开游戏。',
+      error: '模拟出错',
+    },
   },
   tutorial: {
     intro: {

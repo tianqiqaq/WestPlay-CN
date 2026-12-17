@@ -5,6 +5,18 @@ import { ownName } from '../languages'
 import { GLOW, useScreen, useScreenAt } from '../room/screen'
 import { checkGame, GAME_KINDS, GAME_NAMES, type GameInfo, type InstallReport, installIntoGame } from '../setup'
 import { allChecked, type PageProps, useGameCheck } from './page'
+import {
+  defaultSimMap,
+  simErrors,
+  simMaps,
+  simStart,
+  simState,
+  simStatusText,
+  simStop,
+  type SimMap,
+  type SimState,
+} from './simulate'
+import './simulate.css'
 
 /**
  * Where WestPlay is installed and how to put it right: each game it's in (ETS2's, ATS's), the plugin as it is
@@ -23,9 +35,46 @@ export function Setup(props: PageProps) {
   // What reinstalling did in each game, by its folder.
   const [reports, setReports] = useState<Record<string, InstallReport>>({})
   const [installError, setInstallError] = useState<string | null>(null)
+  // Debug: the simulated cab. Its maps are listed once; its state is asked every second while this page is up.
+  const [simMapsList, setSimMapsList] = useState<SimMap[] | null>(null)
+  const [sim, setSim] = useState<SimState | null>(null)
+  const [simMap, setSimMap] = useState<string | null>(null)
+  const [simBusy, setSimBusy] = useState(false)
+  const [simActionError, setSimActionError] = useState<string | null>(null)
   const games = setup.games
   const checkedAll = allChecked(props)
   const done = games.length > 0 && games.every((game) => reports[game.dir]?.done)
+
+  useEffect(() => {
+    let active = true
+    simMaps().then(
+      (list) => {
+        if (!active) return
+        setSimMapsList(list)
+        setSimMap((chosen) => (chosen && list.some((map) => map.folder === chosen) ? chosen : defaultSimMap(list)))
+      },
+      (e: unknown) => {
+        if (!active) return
+        setSimMapsList([])
+        setSimActionError(String(e))
+      },
+    )
+    const refresh = () => {
+      simState().then(
+        (next) => {
+          if (!active) return
+          setSim(next)
+        },
+        () => {},
+      )
+    }
+    refresh()
+    const timer = window.setInterval(refresh, 1000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [])
 
   useEffect(() => {
     screen.scan(!checkedAll && !error)
@@ -80,6 +129,40 @@ export function Setup(props: PageProps) {
       setInstalling(false)
     }
   }
+
+  // Debug: start or stop the simulated cab. The host's state answers, or its rejection's words.
+  const startSimulation = () => {
+    if (!simMap || simBusy || sim?.active) return
+    setSimBusy(true)
+    setSimActionError(null)
+    void simStart(simMap)
+      .then(
+        (next) => {
+          setSim(next)
+          setSimActionError(null)
+        },
+        (e: unknown) => setSimActionError(String(e)),
+      )
+      .finally(() => setSimBusy(false))
+  }
+
+  const stopSimulation = () => {
+    if (simBusy || !sim?.active) return
+    setSimBusy(true)
+    setSimActionError(null)
+    void simStop()
+      .then(
+        (next) => {
+          setSim(next)
+          setSimActionError(null)
+        },
+        (e: unknown) => setSimActionError(String(e)),
+      )
+      .finally(() => setSimBusy(false))
+  }
+
+  const simStatus = simStatusText(w.sim, sim)
+  const shownSimErrors = simErrors(sim, simActionError)
 
   // The report that says what to do now: the first game's not done.
   const waiting =
@@ -160,6 +243,52 @@ export function Setup(props: PageProps) {
         <Row title={w.tutorial} link onClick={tutorial} />
         <Row title={cw.uninstall.row} danger onClick={uninstall} />
       </Group>
+      <Note tone="calm">{w.sim.sub}</Note>
+      <Group title={w.sim.title} place={5 + games.length + notSetUp.length}>
+        <Row
+          title={w.sim.status}
+          value={simStatus.state}
+          accessory={<Status tone={sim === null ? 'busy' : simStatus.active ? 'good' : 'idle'} />}
+        />
+        {simStatus.start && <Row title={w.sim.startAt} detail={simStatus.start} />}
+        <Row
+          title={w.sim.map}
+          detail={simMapsList !== null && simMapsList.length === 0 ? w.sim.noMaps : undefined}
+          accessory={
+            simMapsList && simMapsList.length > 0 ? (
+              <select
+                className="cp-sim-map"
+                value={simMap ?? ''}
+                disabled={simBusy || simStatus.active}
+                aria-label={w.sim.map}
+                onChange={(event) => setSimMap(event.target.value)}
+              >
+                {simMapsList.map((map) => (
+                  <option key={map.folder} value={map.folder}>
+                    {map.name || map.folder}
+                  </option>
+                ))}
+              </select>
+            ) : undefined
+          }
+        />
+        <div className="cp-sim-actions">
+          <Button
+            glass
+            onClick={simStatus.active ? stopSimulation : startSimulation}
+            busy={simBusy}
+            disabled={!simStatus.active && (simBusy || simMap === null || sim === null)}
+          >
+            {simStatus.active ? w.sim.stop : w.sim.start}
+          </Button>
+        </div>
+      </Group>
+      <Note tone="calm">{w.sim.hint}</Note>
+      {shownSimErrors.map((message) => (
+        <Note key={message} tone="bad">
+          <b>{w.sim.error}</b> {message}
+        </Note>
+      ))}
     </Panel>
   )
 }
