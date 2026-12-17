@@ -39,6 +39,7 @@ mod safari;
 mod gpu_contention;
 pub mod settings;
 pub mod sim;
+mod sim_nav;
 mod signin;
 pub mod speakers;
 mod spotify;
@@ -55,7 +56,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
-use westplay_shared::{BridgeMapping, JobInfo, Keybind, Telemetry, TruckInfo, screen_layouts};
+use westplay_shared::{BridgeMapping, JobInfo, Keybind, RouteAnswer, Telemetry, TruckInfo, screen_layouts};
 use windows::Win32::Foundation::{LUID, POINT};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage};
@@ -419,6 +420,12 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut real_map: (Option<String>, Option<u64>) = (None, None);
     // The game's GPS route, and the truck's progress along it, kept to send again when the page reloads.
     let route_watch = RouteWatch::start(bridge.clone(), map_watch.played.clone());
+    // The ways through the junctions of a simulated route (`sim_nav.rs`), read from the game's files on their
+    // own thread when the page starts following one; the latest ways offered for the planner's routes, by
+    // request and route index, for a simulated follow to use without reading them again.
+    let ways_watch = sim_nav::WaysWatch::start();
+    let mut offered_ways: std::collections::HashMap<(u32, usize), route::OfferedWays> =
+        std::collections::HashMap::new();
     // The host's number for the route shown (`route::RouteUpdate::Route`).
     let mut route_number: Option<u32> = None;
     let (mut route_message, mut route_paths_message, mut route_next_message): (
@@ -571,6 +578,12 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             for message in &player_messages {
                 let _ = webview.post_json(message);
             }
+            // No route yet: the page starts clean (a route it showed before the run isn't the simulated one), and
+            // a game's hand-over in flight is let go: the simulated run owns the route while it goes.
+            following = None;
+            held_vias.clear();
+            route_changes.clear();
+            let _ = webview.post_json(&route_message_for(&RouteUpdate::None));
         } else if !sim_active && sim_was_active {
             // The game's own truck comes back (none: the page forgets the simulated one).
             let truck = bridge.bridge().plugin.truck.read().unwrap_or_default();
@@ -934,11 +947,16 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             {
                 continue;
             }
+            // A simulated run shows its own route (`sim.rs`): the game's is kept (for after it) but not sent; the
+            // ways of the routes the page is offering before Go still go to it.
+            let offered = matches!(&update, RouteUpdate::Offered { .. });
             let message = route_message_for(&update);
             match update {
                 RouteUpdate::Next(_) => route_next_message = Some(message.clone()),
                 RouteUpdate::Paths { .. } => route_paths_message = Some(message.clone()),
-                RouteUpdate::Offered { .. } => {}
+                RouteUpdate::Offered { id, index, route: ways } => {
+                    offered_ways.insert((id, index), ways);
+                }
                 RouteUpdate::Route { id, nodes, waypoints } => {
                     route_number = Some(id);
                     route_uids = Some(nodes.iter().map(|node| node.uid).collect());
@@ -951,6 +969,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     route_waypoints.clear();
                     (route_message, route_paths_message, route_next_message) = (Some(message.clone()), None, None);
                 }
+            }
+            if sim::active() && !offered {
+                continue;
             }
             let _ = webview.post_json(&message);
             // The player's stops along it, after the route itself (the page finds them in it).
@@ -965,6 +986,10 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 let _ = webview.post_json(&stops);
                 route_stops_message = Some(stops);
             }
+        }
+        // The ways through the junctions of a route followed in the simulated run, read on their own thread.
+        if let Some(answer) = ways_watch.answer() {
+            sim::nav_ways(answer.id, answer.ways);
         }
 
         while let Ok(weather) = weather_watch.updates.try_recv() {
@@ -1027,15 +1052,26 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     last_job = None;
                     last_layout = None;
                     typing_state = None;
-                    let route = route_message
-                        .iter()
-                        .chain(&route_stops_message)
-                        .chain(&route_paths_message)
-                        .chain(&route_next_message);
+                    // The simulated run's route is its own (`sim.rs`); the game's is sent while it isn't running.
+                    let route: Vec<&String> = if sim::active() {
+                        Vec::new()
+                    } else {
+                        route_message
+                            .iter()
+                            .chain(&route_stops_message)
+                            .chain(&route_paths_message)
+                            .chain(&route_next_message)
+                            .collect()
+                    };
                     let _ = webview.post_json(&game_shown_message(game_shown));
                     let _ = webview.post_json(&game_message(game_running));
                     let _ = webview.post_json(&truckersmp_message(truckersmp, truckersmp_game));
                     let _ = webview.post_json(&maps::map_message(map_shown.0.as_deref(), map_shown.1));
+                    if sim::active() {
+                        for message in sim::nav_messages() {
+                            let _ = webview.post_json(&message);
+                        }
+                    }
                     if spotify.is_some() {
                         let _ = webview.post_json(&spotify::state_message(spotify_state.as_ref(), spotify_signing_in));
                         if let Some(playback) = &spotify_playback {
@@ -1288,16 +1324,36 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     }
                 }
                 Some(PageMessage::Route { id, action, node }) => {
-                    let node = node.as_deref().and_then(|node| u64::from_str_radix(node, 16).ok()).unwrap_or(0);
-                    let block = &bridge.bridge().route;
-                    following = None;
-                    if let Some(overtaken) = route_changes.ask(block, id, action.into(), node, &[], Instant::now()) {
-                        let _ = webview.post_json(&overtaken);
+                    if sim::active() {
+                        // A simulated run answers its own route changes (`sim.rs`): there is no game to ask.
+                        match action {
+                            PageRouteAction::End => {
+                                sim::end_route();
+                                let answer = route_change::answer_message(id, Some(RouteAnswer::Done));
+                                let _ = webview.post_json(&answer);
+                            }
+                            PageRouteAction::AddStop | PageRouteAction::Go => {
+                                // Not simulated: the page is told it isn't supported (not that the game didn't answer).
+                                let answer = route_change::answer_message(id, Some(RouteAnswer::Unsupported));
+                                let _ = webview.post_json(&answer);
+                            }
+                        }
+                    } else {
+                        let node = node.as_deref().and_then(|node| u64::from_str_radix(node, 16).ok()).unwrap_or(0);
+                        let block = &bridge.bridge().route;
+                        following = None;
+                        if let Some(overtaken) = route_changes.ask(block, id, action.into(), node, &[], Instant::now()) {
+                            let _ = webview.post_json(&overtaken);
+                        }
                     }
                 }
                 Some(PageMessage::Detours { id, nodes }) => {
-                    // The trip's end: the last map node of the game's route.
-                    let end = route_uids.as_ref().and_then(|uids| uids.iter().rev().find(|&&uid| uid != 0).copied());
+                    // The trip's end: the last map node of the game's route (or the route simulated).
+                    let end = if sim::active() {
+                        sim::nav_end()
+                    } else {
+                        route_uids.as_ref().and_then(|uids| uids.iter().rev().find(|&&uid| uid != 0).copied())
+                    };
                     let stops = nodes.iter().map(|node| u64::from_str_radix(node, 16).unwrap_or(0)).collect();
                     if let (Some(folder), Some(t), Some(end)) = (&map_shown.0, &last_telemetry, end) {
                         planner.ask_detours(id, &maps_dir, folder, (t.x as f32, t.z as f32, t.heading), end, stops);
@@ -1309,35 +1365,82 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             last.routes.get(index)?.clone(),
                             last.roads.get(index)?.clone(),
                             last.positions.get(index)?.clone(),
+                            last.scale,
                         ))
                     });
-                    match picked {
-                        Some((picked, roads, positions)) if picked.len() > 1 => {
-                            let end = picked[picked.len() - 1];
-                            let block = &bridge.bridge().route;
-                            let _ = route_changes.ask(
-                                block,
-                                id | FOLLOWING,
-                                westplay_shared::RouteAction::Follow,
-                                end,
-                                &[],
-                                Instant::now(),
-                            );
-                            let handover = handover::Handover::new(picked, roads, &positions);
-                            // The last hand-over's waypoints go as this one sets the game's (without them).
-                            held_vias.clear();
-                            following = Some(Following { id, handover, positions, answered: None });
+                    if sim::active() {
+                        // The simulated run drives the route itself (`sim.rs`): no game to hand it over to. Its ways
+                        // through the junctions are used when the route's preview had them read, else read now.
+                        match picked {
+                            Some((picked, _roads, positions, scale))
+                                if picked.len() > 1 && picked.len() == positions.len() =>
+                            {
+                                let ways = offered_ways.remove(&(id, index)).map(|offered| offered.ways);
+                                let asked = ways.is_none();
+                                match sim::follow(picked.clone(), positions.clone(), scale, ways) {
+                                    Some(route_id) => {
+                                        if asked {
+                                            let nodes = picked
+                                                .iter()
+                                                .zip(&positions)
+                                                .map(|(&uid, &position)| westplay_mapdata::junctions::RouteNode {
+                                                    uid,
+                                                    position,
+                                                })
+                                                .collect();
+                                            ways_watch.ask(
+                                                route_id,
+                                                nodes,
+                                                map_watch.played.clone(),
+                                                config.game.get(),
+                                            );
+                                        }
+                                        let _ = webview.post_json(&followed_message(id, true, "done"));
+                                    }
+                                    None => {
+                                        let _ = webview.post_json(&followed_message(id, false, "unexpected"));
+                                    }
+                                }
+                            }
+                            _ => {
+                                let _ = webview.post_json(&followed_message(id, false, "unexpected"));
+                            }
                         }
-                        _ => {
-                            let _ = webview.post_json(&followed_message(id, false, "unexpected"));
+                    } else {
+                        match picked {
+                            Some((picked, roads, positions, _scale)) if picked.len() > 1 => {
+                                let end = picked[picked.len() - 1];
+                                let block = &bridge.bridge().route;
+                                let _ = route_changes.ask(
+                                    block,
+                                    id | FOLLOWING,
+                                    westplay_shared::RouteAction::Follow,
+                                    end,
+                                    &[],
+                                    Instant::now(),
+                                );
+                                let handover = handover::Handover::new(picked, roads, &positions);
+                                // The last hand-over's waypoints go as this one sets the game's (without them).
+                                held_vias.clear();
+                                following = Some(Following { id, handover, positions, answered: None });
+                            }
+                            _ => {
+                                let _ = webview.post_json(&followed_message(id, false, "unexpected"));
+                            }
                         }
                     }
                 }
                 None => {}
             }
         }
+        // The simulated route's messages (`sim.rs`): its route, the ways through its junctions once read, its next
+        // node as the truck passes one, and no route when it ends or the run stops.
+        for message in sim::take_route_messages() {
+            let _ = webview.post_json(&message);
+        }
         if let Some(routes) = planner.answer() {
             let _ = webview.post_json(&routes);
+            offered_ways.clear();
             if let Some(last) = &planner.last {
                 route_watch.offer(last.id, &last.routes, &last.positions);
             }

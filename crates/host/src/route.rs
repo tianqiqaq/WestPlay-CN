@@ -591,6 +591,44 @@ impl JunctionFiles {
     }
 }
 
+/// The ways through a route's junctions read from the game's files, for the simulated drive (`sim_nav.rs`):
+/// the game's files (with the map mods of the profile played) opened once and kept. A route of another map's
+/// or mods opens them anew.
+pub(crate) struct RouteWays {
+    opened: Option<(JunctionFiles, Junctions)>,
+}
+
+impl RouteWays {
+    pub(crate) fn new() -> Self {
+        Self { opened: None }
+    }
+
+    /// The ways through the junctions of `nodes` (the route's map nodes, in order), and the turns there; read
+    /// from the game installed in the played profile's folder, or `games` (the folders WestPlay is set up in)
+    /// when no profile was played.
+    pub(crate) fn ways(
+        &mut self,
+        nodes: &[junctions::RouteNode],
+        played: &PlayedMap,
+        games: &[PathBuf],
+    ) -> Result<junctions::Ways, String> {
+        let played = played.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let install = played
+            .as_ref()
+            .map(|(game, _)| game.dir.clone())
+            .or_else(|| games.first().cloned())
+            .ok_or_else(|| "no game installed to read the route's junctions from".to_owned())?;
+        let files = JunctionFiles::of(&install, played.as_ref());
+        if self.opened.as_ref().map(|(known, _)| known) != Some(&files) {
+            self.opened = files.open().map(|junctions| (files, junctions));
+        }
+        let Some((_, junctions)) = &self.opened else {
+            return Err(format!("the game's files in {} can't be read", install.display()));
+        };
+        junctions.junctions(nodes).map_err(|error| error.to_string())
+    }
+}
+
 /// The running game's process, opened to read its memory: where its executable is loaded, and its file.
 pub(crate) struct Process {
     pub pid: u32,

@@ -51,6 +51,9 @@ pub struct Planned {
     pub roads: Vec<Vec<Hold>>,
     pub positions: Vec<Vec<[f32; 2]>>,
     pub message: String,
+    /// The map's scale between towns (`map.json`'s `scale`, as the road graph was built with): the game's
+    /// distance = ground metres × this (the simulated drive's distances, `sim_nav.rs`).
+    pub scale: f32,
 }
 
 pub struct Planner {
@@ -95,6 +98,7 @@ impl Planner {
                                     roads: Vec::new(),
                                     positions: Vec::new(),
                                     message: routes_message(ask.id, None),
+                                    scale: ask.scale,
                                 },
                             };
                             answer.send(planned).is_ok()
@@ -182,6 +186,7 @@ fn plan(graph: &Graph, ask: &Ask) -> Planned {
         roads: Vec::new(),
         positions: Vec::new(),
         message: routes_message(id, None),
+        scale: ask.scale,
     };
     let Some(to) = graph.node(ask.to) else { return empty(ask.id) };
     let started = std::time::Instant::now();
@@ -213,7 +218,7 @@ fn plan(graph: &Graph, ask: &Ask) -> Planned {
         })
         .collect();
     let message = routes_message(ask.id, Some((graph, &offered)));
-    Planned { id: ask.id, routes, roads, positions, message }
+    Planned { id: ask.id, routes, roads, positions, message, scale: ask.scale }
 }
 
 /// What stopping at each of `stops` adds to the trip (seconds on the map's ground; `None`: unknown).

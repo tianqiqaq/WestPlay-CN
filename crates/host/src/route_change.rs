@@ -49,6 +49,11 @@ impl RouteChanges {
         overtaken
     }
 
+    /// Drops any request waiting for the game's answer: a simulated run takes the route over (`sim.rs`).
+    pub fn clear(&mut self) {
+        self.pending = None;
+    }
+
     /// The plugin's answer to the request waiting, once it has answered (or not in time), for the page.
     pub fn answer(&mut self, block: &RouteBlock, now: Instant) -> Option<String> {
         let pending = self.pending.as_ref()?;
@@ -66,7 +71,7 @@ impl RouteChanges {
 
 /// `{"type":"routeAnswer","id":7,"answer":"done"}`: how the game answered the page's request `id`;
 /// `"noAnswer"` when it didn't (no game, a request overtaken, an answer WestPlay doesn't know).
-fn answer_message(id: u32, answer: Option<RouteAnswer>) -> String {
+pub(crate) fn answer_message(id: u32, answer: Option<RouteAnswer>) -> String {
     let answer = match answer {
         Some(RouteAnswer::Done) => "done",
         Some(RouteAnswer::AlreadyThere) => "alreadyThere",

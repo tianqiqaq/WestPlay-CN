@@ -9,16 +9,26 @@
 //! `game`, `gameShown`, `screen` (the `generic` layout), the map, `truck` — is the host's loop in `lib.rs`,
 //! which asks this module what to send while `active()`.
 //!
+//! On the cab's `follow` the run also drives the route the page picked (`sim_nav.rs`), along the planner's
+//! line at a steady speed, and feeds the page the game's navigation telemetry and route messages; `end`
+//! stops it, and `sim_stop` clears it. The page's `go` and `addStop` route changes aren't simulated: they
+//! are answered `unsupported`.
+//!
 //! A request from the companion's thread (`request_start`) is carried out on the host's thread by
 //! [`turn`], each turn of its loop: it waits a little for the save to be read (a save takes a moment to
 //! decrypt), then resolves the map's places and the start, or records why it couldn't (`SimState::error`).
 
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::Deserialize;
+use westplay_mapdata::junctions::Ways;
 use westplay_shared::{FixedStr, Telemetry, TruckInfo, screen_layouts};
+
+use crate::route::RouteUpdate;
+use crate::route_message_for;
+use crate::sim_nav::{self, Drive};
 
 /// Metres in a degree at the equator (the map export's scale: `westplay_mapdata::area::METRES_PER_DEGREE`).
 const METRES_PER_DEGREE: f64 = 111_319.490_793_273_57;
@@ -87,6 +97,30 @@ struct Pending {
     since: Instant,
 }
 
+/// The first route number a simulated run gives its route: high, so it can't be a game route's number.
+const ROUTE_ID_BASE: u32 = 0x8000_0000;
+
+/// The simulated truck's place (ground metres: x east, z south) and heading (turns) when it isn't driving a
+/// route: standing at a run's start place, or where a route ended.
+#[derive(Clone, Copy, Debug, Default)]
+struct Pose {
+    at: [f64; 2],
+    heading: f32,
+}
+
+/// A route the simulated truck follows (`sim_nav.rs`): the drive, and its messages as the page has them (for a
+/// reloaded page's `ready`; a change is queued for the host's loop to send).
+struct Nav {
+    /// The host's number for the route (the page's route id).
+    id: u32,
+    drive: Drive,
+    route_message: String,
+    paths_message: Option<String>,
+    next_message: String,
+    /// When the drive last advanced (each telemetry).
+    last: Instant,
+}
+
 /// The simulated run's state, behind one lock: the companion may ask for a start or a stop from its own
 /// thread, and the host's loop reads it every turn.
 struct Inner {
@@ -100,18 +134,36 @@ struct Inner {
     source: Option<Source>,
     error: Option<String>,
     pending: Option<Pending>,
+    /// The simulated truck, when no route is followed.
+    pose: Pose,
+    /// The route followed, if any.
+    nav: Option<Nav>,
+    /// Route messages not yet sent to the page: the loop takes them each turn (`take_route_messages`).
+    queued: Vec<String>,
+    /// The next number for a followed route.
+    next_route_id: u32,
 }
 
-static INNER: Mutex<Inner> = Mutex::new(Inner {
-    active: false,
-    map: String::new(),
-    built: None,
-    layout: 0,
-    place: None,
-    source: None,
-    error: None,
-    pending: None,
-});
+impl Default for Inner {
+    fn default() -> Self {
+        Self {
+            active: false,
+            map: String::new(),
+            built: None,
+            layout: 0,
+            place: None,
+            source: None,
+            error: None,
+            pending: None,
+            pose: Pose::default(),
+            nav: None,
+            queued: Vec::new(),
+            next_route_id: ROUTE_ID_BASE,
+        }
+    }
+}
+
+static INNER: LazyLock<Mutex<Inner>> = LazyLock::new(|| Mutex::new(Inner::default()));
 
 fn lock() -> std::sync::MutexGuard<'static, Inner> {
     INNER.lock().unwrap_or_else(|e| e.into_inner())
@@ -131,9 +183,11 @@ pub fn request_start(map: &str) {
 }
 
 /// Stops the simulated run. The host's loop sees `active()` false on its next turn and tells the page the
-/// game closed, putting the game's own map, layout and truck back.
+/// game closed, putting the game's own map, layout and truck back; a followed route is cleared (the page's
+/// `route` with none), and the truck is no longer where it drove.
 pub fn stop() {
     let mut inner = lock();
+    let had_route = inner.active || inner.nav.is_some();
     inner.pending = None;
     inner.active = false;
     inner.map.clear();
@@ -142,6 +196,11 @@ pub fn stop() {
     inner.place = None;
     inner.source = None;
     inner.error = None;
+    inner.nav = None;
+    inner.pose = Pose::default();
+    if had_route {
+        inner.queued.push(route_message_for(&RouteUpdate::None));
+    }
 }
 
 /// The run's state, as the companion shows it.
@@ -178,18 +237,40 @@ pub fn layout() -> u32 {
     lock().layout
 }
 
-/// The telemetry the simulated truck stands with: at its starting place, stopped, engine and electrics on,
-/// the clock at the player's local time, the map's own scale.
+/// The telemetry the simulated truck has now: while a route is followed, where it has driven to (moved on by
+/// the time since the last telemetry), facing the way it goes at the steady speed, with the route's distance
+/// and time left; else standing where it is (the start place, or where a route ended). Engine and electrics
+/// on, the clock at the player's local time, the map's own scale.
 pub fn telemetry() -> Telemetry {
-    let (place, game_time) = {
-        let inner = lock();
-        let place = inner.place.as_ref().map(|place| place.at);
-        drop(inner);
-        // SAFETY: a plain query of the local time.
-        let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-        (place, u32::from(now.wHour) * 60 + u32::from(now.wMinute))
+    // SAFETY: a plain query of the local time.
+    let clock = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let game_time = u32::from(clock.wHour) * 60 + u32::from(clock.wMinute);
+    let mut inner = lock();
+    inner.advance(Instant::now());
+    let (at, heading, speed, distance, time, limit, scale) = match &inner.nav {
+        Some(nav) => {
+            let at = nav.drive.position();
+            (
+                [f64::from(at[0]), f64::from(at[1])],
+                nav.drive.heading(),
+                nav.drive.speed(),
+                nav.drive.navigation_distance(),
+                nav.drive.navigation_time(),
+                sim_nav::SPEED_LIMIT,
+                nav.drive.scale(),
+            )
+        }
+        None => (inner.pose.at, inner.pose.heading, 0.0, 0.0, 0.0, 0.0, 19.0),
     };
-    standing(place, game_time)
+    let mut telemetry = standing(at, game_time);
+    telemetry.heading = heading;
+    telemetry.speed = speed;
+    telemetry.parking_brake = speed <= 0.0;
+    telemetry.navigation_distance = distance;
+    telemetry.navigation_time = time;
+    telemetry.navigation_speed_limit = limit;
+    telemetry.local_scale = scale;
+    telemetry
 }
 
 /// The truck the run stands in: a Scania S, whose interior's speakers are among the known ones. Its plate
@@ -225,6 +306,9 @@ pub fn turn(maps_dir: &Path, headquarters: Option<&str>, player_known: bool) -> 
                     kind_name(&place),
                     source_name(source)
                 );
+                // A new run starts fresh: no route followed, the truck at the new start place.
+                inner.clear_route();
+                inner.pose = Pose { at: world(place.at), heading: 0.0 };
                 inner.active = true;
                 inner.map = pending.map;
                 inner.built = built;
@@ -235,6 +319,7 @@ pub fn turn(maps_dir: &Path, headquarters: Option<&str>, player_known: bool) -> 
             }
             Err(error) => {
                 log!("simulation: not started: {error}");
+                inner.clear_route();
                 inner.active = false;
                 inner.map.clear();
                 inner.built = None;
@@ -246,6 +331,155 @@ pub fn turn(maps_dir: &Path, headquarters: Option<&str>, player_known: bool) -> 
         }
     }
     inner.active
+}
+
+/// Follows a route the page picked (the planner's `uids` at `positions`, map nodes in order; the map's
+/// `scale` for the game's distances): the truck is put at the route's first node and starts driving it at a
+/// steady speed (`sim_nav.rs`), replacing any route followed before. `ways` (the game's ways through the
+/// route's junctions) when already known. Returns the host's number for the route (to match the ways asked
+/// for it later), or `None` when not active or the route isn't two nodes.
+///
+/// The route's messages are queued for the host's loop to send (`take_route_messages`).
+pub fn follow(uids: Vec<u64>, positions: Vec<[f32; 2]>, scale: f32, ways: Option<Ways>) -> Option<u32> {
+    let mut inner = lock();
+    inner.follow(uids, positions, scale, ways)
+}
+
+/// The game's ways through the followed route's junctions (`id`: the route's number), read on a thread of its
+/// own (`sim_nav::WaysWatch`): the route's line follows the junctions' lanes from then on, and its `route`,
+/// `routePaths` and `routeNext` messages are sent again with them. Ignored when another route is followed
+/// now; a failure is logged (the truck drives the route's nodes without turns or junction lanes).
+pub fn nav_ways(id: u32, ways: Result<Ways, String>) {
+    lock().ways(id, ways);
+}
+
+/// Ends the followed route (the page's `end`): the truck stops where it is and the route is cleared from the
+/// page (`route` with none, queued for the host's loop). True if a route was followed.
+pub fn end_route() -> bool {
+    lock().clear_route()
+}
+
+/// The destination of the followed route (its last map node), if one is followed.
+pub fn nav_end() -> Option<u64> {
+    lock().nav.as_ref().and_then(|nav| nav.drive.end())
+}
+
+/// The messages that put the page's route where the simulated run has it (for a reloaded page's `ready`): the
+/// followed route, its ways when known and its next node; a `route` with none when no route is followed.
+pub fn nav_messages() -> Vec<String> {
+    lock().nav_messages()
+}
+
+/// Route messages not yet sent to the page: the followed route (or none when it ended or the run stopped),
+/// its ways when read, and `routeNext` as the truck passes a node or arrives.
+pub fn take_route_messages() -> Vec<String> {
+    std::mem::take(&mut lock().queued)
+}
+
+impl Inner {
+    /// Moves the truck along its followed route by the time since the telemetry before, queueing the new
+    /// `routeNext` when it passes a node (or arrives).
+    fn advance(&mut self, now: Instant) {
+        let mut queued = Vec::new();
+        if let Some(nav) = self.nav.as_mut() {
+            let dt = now.saturating_duration_since(nav.last).as_secs_f32();
+            nav.last = now;
+            if nav.drive.advance_by(dt) {
+                let message = next_message(nav.drive.next());
+                nav.next_message = message.clone();
+                queued.push(message);
+            }
+        }
+        self.queued.extend(queued);
+    }
+
+    /// Stops the truck where it is and clears the followed route from the page (a `route` with none).
+    fn clear_route(&mut self) -> bool {
+        let Some(nav) = self.nav.take() else { return false };
+        let at = nav.drive.position();
+        self.pose = Pose { at: [f64::from(at[0]), f64::from(at[1])], heading: nav.drive.heading() };
+        self.queued.push(route_message_for(&RouteUpdate::None));
+        true
+    }
+
+    /// Follows `uids` at `positions`: the route replaces any followed before, and its messages go out.
+    fn follow(&mut self, uids: Vec<u64>, positions: Vec<[f32; 2]>, scale: f32, ways: Option<Ways>) -> Option<u32> {
+        if !self.active {
+            return None;
+        }
+        let mut drive = Drive::new(uids, positions, scale)?;
+        if let Some(ways) = ways {
+            drive.set_ways(ways);
+        }
+        let id = self.next_route_id;
+        self.next_route_id = self.next_route_id.wrapping_add(1);
+        let route_message = route_update_message(id, &drive);
+        let paths_message = paths_update_message(id, &drive);
+        let next_message = next_message(drive.next());
+        self.queued.push(route_message.clone());
+        if let Some(paths) = &paths_message {
+            self.queued.push(paths.clone());
+        }
+        self.queued.push(next_message.clone());
+        self.nav = Some(Nav { id, drive, route_message, paths_message, next_message, last: Instant::now() });
+        Some(id)
+    }
+
+    /// Applies the game's ways to the followed route `id` and queues its messages again.
+    fn ways(&mut self, id: u32, ways: Result<Ways, String>) {
+        let mut queued = Vec::new();
+        let Some(nav) = self.nav.as_mut().filter(|nav| nav.id == id) else { return };
+        match ways {
+            Ok(ways) => {
+                nav.drive.set_ways(ways);
+                nav.route_message = route_update_message(id, &nav.drive);
+                nav.paths_message = paths_update_message(id, &nav.drive);
+                nav.next_message = next_message(nav.drive.next());
+                queued.push(nav.route_message.clone());
+                if let Some(paths) = &nav.paths_message {
+                    queued.push(paths.clone());
+                }
+                queued.push(nav.next_message.clone());
+            }
+            Err(error) => log!(
+                "simulation: the route's junctions couldn't be read ({error}): the truck drives its nodes without turns or junction lanes"
+            ),
+        }
+        self.queued.extend(queued);
+    }
+
+    fn nav_messages(&self) -> Vec<String> {
+        match &self.nav {
+            Some(nav) => {
+                let mut messages = vec![nav.route_message.clone()];
+                if let Some(paths) = &nav.paths_message {
+                    messages.push(paths.clone());
+                }
+                messages.push(nav.next_message.clone());
+                messages
+            }
+            None => vec![route_message_for(&RouteUpdate::None)],
+        }
+    }
+}
+
+/// The page's `route` message for the drive's route: its nodes (places, forward, distance left, height 0).
+fn route_update_message(id: u32, drive: &Drive) -> String {
+    route_message_for(&RouteUpdate::Route { id, nodes: drive.nodes(), waypoints: Vec::new() })
+}
+
+/// The page's `routePaths` message: the ways through the route's junctions, the turns there and the shifts,
+/// once the game's ways are known.
+fn paths_update_message(id: u32, drive: &Drive) -> Option<String> {
+    let ways = drive.ways()?;
+    let paths = ways.junctions.iter().map(|junction| (junction.span, junction.path.clone())).collect();
+    let maneuvers = ways.junctions.iter().filter_map(|junction| Some((junction.span, junction.maneuver?))).collect();
+    Some(route_message_for(&RouteUpdate::Paths { id, paths, maneuvers, shifts: ways.shifts.clone() }))
+}
+
+/// The page's `routeNext` message: the index of the node ahead of the truck.
+fn next_message(next: usize) -> String {
+    route_message_for(&RouteUpdate::Next(next))
 }
 
 /// The maps under `maps_dir` that have been built (a `map.json` in the folder), as the companion lists them
@@ -347,8 +581,8 @@ fn built_at(folder: &Path) -> Option<u64> {
 }
 
 /// The game's ground-plane coordinates (metres: x east, z south) of a place's `at` (`[lng, lat]`).
-fn world(at: [f64; 2]) -> (f64, f64) {
-    (at[0] * METRES_PER_DEGREE, -at[1] * METRES_PER_DEGREE)
+fn world(at: [f64; 2]) -> [f64; 2] {
+    [at[0] * METRES_PER_DEGREE, -at[1] * METRES_PER_DEGREE]
 }
 
 /// The `generic` screen layout's number (its index in `screen_layouts` plus one, as `screen_layout` counts
@@ -380,10 +614,10 @@ fn source_name(source: Source) -> &'static str {
     }
 }
 
-/// The telemetry of a truck standing at `at` (world x, z), with the clock at `game_time` (minutes since
-/// day 0, 00:00).
-fn standing(at: Option<[f64; 2]>, game_time: u32) -> Telemetry {
-    let (x, z) = at.map_or((0.0, 0.0), world);
+/// The telemetry of a truck with engine and electrics on, stopped on the map's ground at `at` (x east, z
+/// south, metres), its clock at `game_time` (minutes since day 0, 00:00).
+fn standing(at: [f64; 2], game_time: u32) -> Telemetry {
+    let (x, z) = (at[0], at[1]);
     Telemetry {
         x,
         y: 0.0,
@@ -525,10 +759,10 @@ mod tests {
 
     #[test]
     fn lng_lat_is_the_games_ground_plane() {
-        let (x, z) = world([1.0, 2.0]);
+        let [x, z] = world([1.0, 2.0]);
         assert!((x - 111_319.490_793_273_57).abs() < 1e-9, "{x}");
         assert!((z + 2.0 * 111_319.490_793_273_57).abs() < 1e-9, "{z}");
-        let telemetry = standing(Some([0.25, -0.5]), 600);
+        let telemetry = standing(world([0.25, -0.5]), 600);
         assert!((telemetry.x - 27_829.872_698_318_393).abs() < 1e-6, "{}", telemetry.x);
         assert!((telemetry.z - 55_659.745_396_636_785).abs() < 1e-6, "{}", telemetry.z);
         assert_eq!(telemetry.y, 0.0);
@@ -584,5 +818,133 @@ mod tests {
         assert_eq!(listed[1].folder, "europe-0000000000000002");
         assert!(!listed[1].is_current);
         assert!(super::maps(&temp.0.join("missing"), None).is_empty());
+    }
+
+    fn a_drive() -> Drive {
+        Drive::new(vec![10, 11, 12], vec![[0.0, 0.0], [100.0, 0.0], [200.0, 0.0]], 19.0).expect("a drive")
+    }
+
+    fn a_junction() -> Ways {
+        use westplay_mapdata::junctions::{Junction, Maneuver, Turn};
+        Ways {
+            junctions: vec![Junction {
+                span: 0,
+                path: vec![[0.0, 0.0], [50.0, -6.0], [100.0, 0.0]],
+                maneuver: Some(Maneuver { turn: Turn::Left, angle: -90.0 }),
+            }],
+            shifts: vec![(1, 2.5)],
+            forward: vec![[1.0, 0.0], [1.0, 0.0], [1.0, 0.0]],
+        }
+    }
+
+    #[test]
+    fn route_messages_have_the_games_shapes() {
+        let mut drive = a_drive();
+        let route: serde_json::Value = serde_json::from_str(&route_update_message(7, &drive)).expect("route message");
+        assert_eq!(route["type"], "route");
+        assert_eq!(route["id"], 7);
+        let nodes = route["nodes"].as_array().expect("nodes");
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(nodes[0], serde_json::json!([0.0, 0.0, 1.0, 0.0, 3800.0, 0.0]));
+        assert_eq!(nodes[1][4], 1900.0);
+        assert_eq!(nodes[2][4], 0.0);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&next_message(2)).expect("next message"),
+            serde_json::json!({ "type": "routeNext", "next": 2 })
+        );
+        // No ways yet: no routePaths.
+        assert!(paths_update_message(7, &drive).is_none());
+        drive.set_ways(a_junction());
+        let paths: serde_json::Value =
+            serde_json::from_str(&paths_update_message(7, &drive).expect("paths message")).expect("paths JSON");
+        assert_eq!(paths["type"], "routePaths");
+        assert_eq!(paths["id"], 7);
+        assert_eq!(paths["maneuvers"], serde_json::json!([[0, "left", -90.0, null]]));
+        assert_eq!(paths["shifts"], serde_json::json!([[1, 2.5]]));
+        assert_eq!(paths["paths"][0][0], 0);
+        assert_eq!(paths["paths"][0][1].as_array().expect("the way's points").len(), 3);
+        // A roundabout carries its exit; the angle is rounded as the game's routes are.
+        use westplay_mapdata::junctions::{Junction, Maneuver, Turn};
+        drive.set_ways(Ways {
+            junctions: vec![Junction {
+                span: 1,
+                path: vec![[100.0, 0.0], [200.0, 0.0]],
+                maneuver: Some(Maneuver { turn: Turn::Roundabout(2), angle: 45.4 }),
+            }],
+            shifts: Vec::new(),
+            forward: vec![[1.0, 0.0], [1.0, 0.0], [1.0, 0.0]],
+        });
+        let paths: serde_json::Value =
+            serde_json::from_str(&paths_update_message(7, &drive).expect("paths message")).expect("paths JSON");
+        assert_eq!(paths["maneuvers"], serde_json::json!([[1, "roundabout", 45.0, 2]]));
+    }
+
+    #[test]
+    fn following_drives_the_route_and_ending_stops_and_clears_it() {
+        let mut inner = Inner { active: true, ..Default::default() };
+        let id = inner.follow(vec![10, 11], vec![[0.0, 0.0], [100.0, 0.0]], 19.0, None).expect("a route number");
+        assert!(id >= ROUTE_ID_BASE);
+        let queued: Vec<serde_json::Value> =
+            inner.queued.iter().map(|message| serde_json::from_str(message).expect("JSON")).collect();
+        assert_eq!(queued.len(), 2);
+        assert_eq!(queued[0]["type"], "route");
+        assert_eq!(queued[1], serde_json::json!({ "type": "routeNext", "next": 1 }));
+        inner.queued.clear();
+        // A second on: the truck has driven east by 60 km/h's 16.67 m.
+        inner.advance(Instant::now() + Duration::from_secs(1));
+        let at = inner.nav.as_ref().expect("following").drive.position()[0];
+        assert!((at - 16.667).abs() < 0.05, "{at}");
+        assert!(inner.queued.is_empty(), "the node ahead hasn't changed");
+        // Ending: no route, the truck where it stopped (heading east), the page told there's none.
+        assert!(inner.clear_route());
+        assert!(inner.nav.is_none());
+        let pose = inner.pose;
+        assert!((pose.at[0] - f64::from(at)).abs() < 0.01);
+        assert!((pose.heading - 0.75).abs() < 1e-4, "{}", pose.heading);
+        let last: serde_json::Value = serde_json::from_str(inner.queued.last().expect("a message")).expect("JSON");
+        assert_eq!(last, serde_json::json!({ "type": "route", "id": null, "nodes": null }));
+        // Nothing to tell a page that loads now: no route.
+        assert_eq!(inner.nav_messages(), vec![route_message_for(&RouteUpdate::None)]);
+        // Ending again does nothing.
+        inner.queued.clear();
+        assert!(!inner.clear_route());
+        assert!(inner.queued.is_empty());
+    }
+
+    #[test]
+    fn ways_and_next_changes_are_queued_for_the_route_followed() {
+        let mut inner = Inner { active: true, ..Default::default() };
+        let id = inner
+            .follow(vec![10, 11, 12], vec![[0.0, 0.0], [100.0, 0.0], [200.0, 0.0]], 19.0, None)
+            .expect("a route number");
+        inner.queued.clear();
+        // Another route's ways are ignored.
+        inner.ways(id.wrapping_sub(1), Ok(a_junction()));
+        assert!(inner.queued.is_empty());
+        // Its ways: the route again, with the ways and the next node (the page's route message resets them).
+        inner.ways(id, Ok(a_junction()));
+        let types: Vec<String> = inner
+            .queued
+            .iter()
+            .map(|message| {
+                serde_json::from_str::<serde_json::Value>(message).expect("JSON")["type"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(types, ["route", "routePaths", "routeNext"]);
+        inner.queued.clear();
+        // Passing the second node (the junction's way is a little longer than the straight run): the node
+        // ahead is 2.
+        inner.advance(Instant::now() + Duration::from_millis(6500));
+        let last: serde_json::Value = serde_json::from_str(inner.queued.last().expect("a message")).expect("JSON");
+        assert_eq!(last, serde_json::json!({ "type": "routeNext", "next": 2 }));
+        // The route's ways stay with it: a page that loads now gets route, ways and next.
+        let messages = inner.nav_messages();
+        let types: Vec<String> = messages
+            .iter()
+            .map(|message| {
+                serde_json::from_str::<serde_json::Value>(message).expect("JSON")["type"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(types, ["route", "routePaths", "routeNext"]);
     }
 }
