@@ -6,7 +6,7 @@ import { useLook } from '../state/hooks'
 import { useLive } from '../state/store'
 import { useText } from '../state/text'
 import { guidanceOf } from '../maps/guidance'
-import { attachJunctionMap, junctionViewOf, showJunction, showTruck } from '../maps/junctionView'
+import { attachJunctionMap, junctionViewOf, showJunction, showLanes, showTruck } from '../maps/junctionView'
 import { useMapData } from '../maps/mapData'
 import { junctionCardOf } from './junctionCard'
 
@@ -41,6 +41,7 @@ function JunctionDistance() {
 export function JunctionView({ variant = 'split' }: { variant?: 'split' | 'overlay' }) {
   const { show, step, maneuver, following } = useLive(useShallow(junctionCardOf))
   const route = useLive((state) => state.route)
+  const lanes = useLive((state) => state.lanes)
   const data = useMapData()
   const { appearance } = useLook()
   const host = useRef<HTMLDivElement>(null)
@@ -80,8 +81,20 @@ export function JunctionView({ variant = 'split' }: { variant?: 'split' | 'overl
     return useLive.subscribe(update)
   }, [])
 
+  // The lanes of the road into the junction: drawn only while the truck is on its way in (the same state the lane
+  // bar shows by); none while it's coming out of the turn just passed, or with no turn near.
+  useEffect(() => {
+    showLanes(show && following ? lanes : null)
+  }, [show, following, lanes, step, appearance, data])
+
   // The last card closed: nothing of the junction is wanted any more.
-  useEffect(() => () => showJunction(null), [])
+  useEffect(
+    () => () => {
+      showJunction(null)
+      showLanes(null)
+    },
+    [],
+  )
 
   if (variant === 'overlay') {
     // A card under the banner: nothing at all while no turn is near, so the map has its whole room.

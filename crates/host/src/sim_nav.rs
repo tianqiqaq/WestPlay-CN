@@ -195,6 +195,28 @@ impl Drive {
         self.ways.as_ref()
     }
 
+    /// The route's map nodes as the game's files have them (uid and place), for the junction lanes.
+    pub fn route_nodes(&self) -> Vec<junctions::RouteNode> {
+        (0..self.uids.len()).map(|i| junctions::RouteNode { uid: self.uids[i], position: self.positions[i] }).collect()
+    }
+
+    /// The span of the next junction the truck has yet to turn at: the first of the game's ways through the
+    /// junctions that has a turn (`Ways::junctions[].maneuver`) and starts at the node ahead less one or
+    /// after (as the page's guidance picks the next turn). `None` without the ways, no turn ahead, or at the
+    /// destination (there are no lanes to show then).
+    pub fn next_junction(&self) -> Option<usize> {
+        if self.arrived {
+            return None;
+        }
+        let ways = self.ways.as_ref()?;
+        let from = self.next.saturating_sub(1);
+        ways.junctions
+            .iter()
+            .filter(|junction| junction.maneuver.is_some() && junction.span >= from)
+            .map(|junction| junction.span)
+            .min()
+    }
+
     /// Where the truck is on the line, and the way it faces there.
     fn locate(&self) -> ([f32; 2], [f32; 2]) {
         if self.spans.is_empty() {
@@ -291,18 +313,19 @@ fn unit(v: [f32; 2]) -> [f32; 2] {
     if length <= 1e-6 { [0.0, 0.0] } else { [v[0] / length, v[1] / length] }
 }
 
-/// The ways through a simulated route's junctions, read on a thread of its own (the game's files take a
-/// moment to open, and are kept open between routes of one map); only the latest request is carried out.
+/// The ways through a simulated route's junctions, and the lanes entering a route's next junction (`route.rs`'s
+/// `RouteWays` reads the game's files: they take a moment to open, and are kept open between routes of one map).
+/// Only the newest request of each kind is carried out (the page may follow another route, or pass the turn,
+/// before this one is read).
 pub struct WaysWatch {
     asks: Sender<Ask>,
     answers: Receiver<WaysDone>,
+    lanes: Receiver<LanesDone>,
 }
 
-struct Ask {
-    id: u32,
-    nodes: Vec<junctions::RouteNode>,
-    played: PlayedMap,
-    games: Vec<PathBuf>,
+enum Ask {
+    Ways { id: u32, nodes: Vec<junctions::RouteNode>, played: PlayedMap, games: Vec<PathBuf> },
+    Lanes { id: u32, span: usize, nodes: Vec<junctions::RouteNode>, played: PlayedMap, games: Vec<PathBuf> },
 }
 
 /// The ways of route `id`, or why they couldn't be read.
@@ -311,34 +334,89 @@ pub struct WaysDone {
     pub ways: Result<Ways, String>,
 }
 
+/// The lanes entering the junction at `span` of route `id` (left to right from the driver's view), or `None`
+/// when there are none to show.
+pub struct LanesDone {
+    pub id: u32,
+    pub span: usize,
+    pub lanes: Option<Vec<junctions::ApproachLane>>,
+}
+
 impl WaysWatch {
     pub fn start() -> Self {
         let (asks, asked) = mpsc::channel::<Ask>();
         let (done, answers) = mpsc::channel::<WaysDone>();
+        let (lane_done, lanes) = mpsc::channel::<LanesDone>();
         let _ = std::thread::Builder::new().name("westplay-sim-ways".into()).spawn(move || {
             let mut reader = crate::route::RouteWays::new();
-            while let Ok(mut ask) = asked.recv() {
-                // Only the newest route asked for: the page may follow another before this one is read.
-                for newer in asked.try_iter() {
-                    ask = newer;
+            let (mut next_ways, mut next_lanes): (Option<Ask>, Option<Ask>) = (None, None);
+            loop {
+                if next_ways.is_none() && next_lanes.is_none() {
+                    match asked.recv() {
+                        Ok(ask) => {
+                            if matches!(&ask, Ask::Ways { .. }) {
+                                next_ways = Some(ask);
+                            } else {
+                                next_lanes = Some(ask);
+                            }
+                        }
+                        Err(_) => return,
+                    }
                 }
-                let ways = reader.ways(&ask.nodes, &ask.played, &ask.games);
-                if done.send(WaysDone { id: ask.id, ways }).is_err() {
-                    return;
+                for ask in asked.try_iter() {
+                    if matches!(&ask, Ask::Ways { .. }) {
+                        next_ways = Some(ask);
+                    } else {
+                        next_lanes = Some(ask);
+                    }
+                }
+                if let Some(ask) = next_ways.take()
+                    && let Ask::Ways { id, nodes, played, games } = ask
+                {
+                    let ways = reader.ways(&nodes, &played, &games);
+                    if done.send(WaysDone { id, ways }).is_err() {
+                        return;
+                    }
+                }
+                if let Some(ask) = next_lanes.take()
+                    && let Ask::Lanes { id, span, nodes, played, games } = ask
+                {
+                    let lanes = reader.approach_lanes(&nodes, span, &played, &games);
+                    if lane_done.send(LanesDone { id, span, lanes }).is_err() {
+                        return;
+                    }
                 }
             }
         });
-        Self { asks, answers }
+        Self { asks, answers, lanes }
     }
 
     /// Asks for the ways of route `id` (its map nodes, in order): the answer comes from [`Self::answer`].
     pub fn ask(&self, id: u32, nodes: Vec<junctions::RouteNode>, played: PlayedMap, games: Vec<PathBuf>) {
-        let _ = self.asks.send(Ask { id, nodes, played, games });
+        let _ = self.asks.send(Ask::Ways { id, nodes, played, games });
+    }
+
+    /// Asks for the lanes entering the junction at `span` of route `id` (its map nodes, in order): the answer
+    /// comes from [`Self::lanes_answer`].
+    pub fn ask_lanes(
+        &self,
+        id: u32,
+        span: usize,
+        nodes: Vec<junctions::RouteNode>,
+        played: PlayedMap,
+        games: Vec<PathBuf>,
+    ) {
+        let _ = self.asks.send(Ask::Lanes { id, span, nodes, played, games });
     }
 
     /// The latest ways read since last asked, if any.
     pub fn answer(&self) -> Option<WaysDone> {
         self.answers.try_iter().last()
+    }
+
+    /// The latest lanes read since last asked, if any.
+    pub fn lanes_answer(&self) -> Option<LanesDone> {
+        self.lanes.try_iter().last()
     }
 }
 
@@ -456,5 +534,32 @@ mod tests {
         assert_eq!(nodes[0].distance_left, 1900.0);
         drive.advance_by(2.0);
         assert!((drive.position()[1] - 5.0).abs() < 1e-3, "{}", drive.position()[1]);
+    }
+
+    #[test]
+    fn the_next_turn_is_the_first_maneuver_at_or_after_the_node_ahead_less_one() {
+        // Nodes 10, 11, 12: turns at spans 0 and 1 (the second half of the way, 100 m to 200 m).
+        let mut drive =
+            Drive::new(vec![10, 11, 12], vec![[0.0, 0.0], [100.0, 0.0], [200.0, 0.0]], 19.0).expect("a drive");
+        // Without the game's ways there is nothing to read the lanes from.
+        assert_eq!(drive.next_junction(), None);
+        let mut turn = left_at_zero();
+        turn.span = 1;
+        drive.set_ways(Ways {
+            junctions: vec![left_at_zero(), turn],
+            shifts: Vec::new(),
+            forward: vec![[1.0, 0.0]; 3],
+        });
+        // At the start (node 1 ahead, threshold 0): the turn at span 0.
+        assert_eq!(drive.next(), 1);
+        assert_eq!(drive.next_junction(), Some(0));
+        // The nodes for the lanes: uid and place, in route order.
+        let nodes = drive.route_nodes();
+        assert_eq!(nodes.len(), 3);
+        assert_eq!((nodes[1].uid, nodes[1].position), (11, [100.0, 0.0]));
+        // Past the junction (node 2 ahead, threshold 1): the next turn, at span 1.
+        drive.advance_by(7.0);
+        assert_eq!(drive.next(), 2);
+        assert_eq!(drive.next_junction(), Some(1));
     }
 }

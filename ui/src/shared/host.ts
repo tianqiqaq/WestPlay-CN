@@ -97,6 +97,29 @@ export type KeybindAction =
   | 'brightnessDown'
   | 'brightnessUp'
 
+/** Where a lane of the road into the next junction goes (the game's own lane arrows). */
+export type LaneDir = 'straight' | 'left' | 'right' | 'u-turn'
+
+/**
+ * A lane of the road into the next junction (crates/mapdata: the game's lanes, the route through them). A road
+ * with no lane marks, or no junction near, sends none at all (an empty `lanes` message).
+ */
+export interface LaneInfo {
+  /** Where the lane goes, in order left to right as the driver sees them; a lane can have more than one way
+   * (straight and right, say). */
+  dirs: LaneDir[]
+  /** The route can be followed from this lane. */
+  usable: boolean
+  /** The lane the route actually takes. */
+  chosen: boolean
+  /** Trucks may drive it (some lanes are for cars only). */
+  trucks: boolean
+  /** The lane's centre at the junction's entrance node, the game's ground: x east, z south, metres. */
+  at: [number, number]
+  /** The way the lane runs into the junction (unit, the game's ground). */
+  dir: [number, number]
+}
+
 export type HostMessage =
   | { type: 'telemetry'; data: Telemetry }
   | { type: 'truck'; data: TruckInfo }
@@ -207,6 +230,9 @@ export type HostMessage =
   /** The player's stops along the route `id`: their map nodes' indices in it, ascending (not WestPlay's own
    * waypoints, nor the destination). */
   | { type: 'routeStops'; id: number | null; stops: number[] }
+  /** The lanes of the road into the next junction, left to right as the driver sees them; none (empty) where
+   * the road has no lane marks or there's no junction near. */
+  | { type: 'lanes'; lanes: LaneInfo[] }
   /** The game's menu gone while it's still paused: its still picture before the truck moves on. */
   | { type: 'menuGone'; gone: boolean }
   /** A keybind of the player's (the companion's Controls), pressed in the game. */

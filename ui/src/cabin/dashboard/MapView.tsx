@@ -3,6 +3,7 @@ import { formatGameTime, formatTripDistance, formatTripTime, roadSpeed } from '.
 import { hvtMapMessage } from '../maps/blockedMap'
 import { GuidanceCard } from '../maps/GuidanceCard'
 import { JunctionView } from './JunctionView'
+import { LaneGuide } from '../maps/LaneGuide'
 import { DashboardMapControls, MapControls } from '../maps/MapControls'
 import { MapSearch } from '../maps/MapSearch'
 import { nextStop } from '../maps/nextStop'
@@ -90,6 +91,7 @@ export function MapView({ interactive = false }: { interactive?: boolean }) {
           {interactive && (
             <div className="guidance-stack">
               <GuidanceCard variant="banner" />
+              <LaneGuide variant="banner" />
               <JunctionView variant="overlay" />
             </div>
           )}

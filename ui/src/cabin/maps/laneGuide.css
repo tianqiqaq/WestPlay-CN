@@ -1,0 +1,86 @@
+/* The lane guide (LaneGuide.tsx): the lanes of the road into the next turn, left to right as the driver sees
+   them. On the Maps app a glass card of its own in the turn banner's stack; on the Dashboard inside the
+   turn-by-turn widget's blue glass. Passable lanes are white, the route's own lane yellow (as on the junction
+   map's arrow), the lanes the route can't take dimmed. */
+
+.lane-guide {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* In the Maps app: the banner's width (the stack stretches its children), blue glass as the banner. */
+.lane-guide-banner {
+  --glass: rgb(10 112 235 / 0.78);
+  --lg-rim-shade: 0;
+  color: #fff;
+  padding: 9px 16px;
+  border-radius: 24px;
+}
+
+/* On the Dashboard: inside the guidance card's blue glass, under its step and "then" rows. */
+.lane-guide-widget {
+  color: #fff;
+  padding-top: 8px;
+}
+
+/* Under an open "then" row: a faint rule between them (the row has its own border above). */
+.guidance-then-slot.open + .lane-guide-widget {
+  margin-top: 8px;
+  border-top: 1px solid rgb(255 255 255 / 0.18);
+}
+
+/* One lane: its arrows. */
+.lane-guide-lane {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  flex: none;
+  border-radius: 12px;
+  color: rgb(255 255 255 / 0.3);
+  transition:
+    color 160ms var(--motion-ease),
+    background-color 160ms var(--motion-ease),
+    box-shadow 160ms var(--motion-ease);
+}
+
+/* The route can take it: lit. */
+.lane-guide-lane.passable {
+  color: #fff;
+  background: rgb(255 255 255 / 0.14);
+}
+
+/* The lane the route takes: brightest, with the junction map's yellow. */
+.lane-guide-lane.chosen {
+  color: #ffd60a;
+  background: rgb(255 255 255 / 0.2);
+  box-shadow: inset 0 0 0 2px rgb(255 214 10 / 0.85);
+}
+
+.lane-glyph {
+  display: block;
+  width: 32px;
+  height: 32px;
+}
+
+/* A narrow or short column (a small screen's, its UI scaled up): the lanes compact with the widgets. */
+@container widgets (max-width: 300px) or (max-height: 520px) {
+  .lane-guide-widget {
+    gap: 4px;
+    padding-top: 6px;
+  }
+
+  .lane-guide-widget .lane-guide-lane {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+  }
+
+  .lane-guide-widget .lane-glyph {
+    width: 24px;
+    height: 24px;
+  }
+}

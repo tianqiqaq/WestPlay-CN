@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { HostMessage, PageMessage, Telemetry } from '../../shared/host'
+import type { HostMessage, LaneInfo, PageMessage, Telemetry } from '../../shared/host'
 
 /** A stand-in for WebView2's `chrome.webview`: what the page posts, and a way to send it host messages. */
 function fakeWebView() {
@@ -300,6 +300,39 @@ describe('connectHost', () => {
     expect(text).toBe('Bar')
     webview.send({ type: 'typingState', state: 'paused' })
     expect(useKeyboard.getState().physical).toBe('paused')
+    disconnect()
+  })
+
+  it('keeps the lanes of the road into the next junction, and forgets them with the route or the game', async () => {
+    const webview = fakeWebView()
+    vi.stubGlobal('window', { chrome: { webview: webview.bridge } })
+    const { connectHost, useLive } = await import('./store')
+    const disconnect = connectHost(() => 0)
+    const lane: LaneInfo = {
+      dirs: ['straight', 'right'],
+      usable: true,
+      chosen: true,
+      trucks: true,
+      at: [12.5, -4],
+      dir: [0, -1],
+    }
+    expect(useLive.getState().lanes).toEqual([])
+    webview.send({ type: 'lanes', lanes: [lane] })
+    expect(useLive.getState().lanes).toEqual([lane])
+    // An empty message (the road has no lane marks): none.
+    webview.send({ type: 'lanes', lanes: [] })
+    expect(useLive.getState().lanes).toEqual([])
+    // A new route (or the route gone) forgets the lanes of the old one; the host sends the new ones after.
+    webview.send({ type: 'lanes', lanes: [lane] })
+    webview.send({ type: 'route', id: 7, nodes: [[0, 0, 0, -1, 500, 0]] })
+    expect(useLive.getState().lanes).toEqual([])
+    webview.send({ type: 'lanes', lanes: [lane] })
+    webview.send({ type: 'route', id: null, nodes: null })
+    expect(useLive.getState().lanes).toEqual([])
+    // The game closed: none either.
+    webview.send({ type: 'lanes', lanes: [lane] })
+    webview.send({ type: 'game', running: false })
+    expect(useLive.getState().lanes).toEqual([])
     disconnect()
   })
 })

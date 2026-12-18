@@ -1,7 +1,9 @@
 import type { Appearance } from '../state/appearance'
+import type { LaneInfo } from '../../shared/host'
 import type { Guidance, Maneuver } from './guidance'
 import type { MapData } from './mapData'
 import { bearingOf as bearingOfHeading } from './camera'
+import { LANE_ICON_KEYS, type LaneIconKey, laneArrowPaths, laneArrowPoint, laneFeatureProps } from './laneGlyph'
 import { toLngLat } from './projection'
 import { type Point, progressOf, type RouteNode, routeSpans, type Spans } from './route'
 import { mapStyle } from './style'
@@ -419,6 +421,27 @@ const ROUTE_CASING_LAYER = 'junction-route-casing'
 const ROUTE_LAYER = 'junction-route'
 const CHEVRON_LAYER = 'junction-chevrons'
 const CHEVRON_ICON = 'junction-chevron'
+/** The lanes' arrows: a point for each lane of the road into the junction (its own source and layer). */
+const LANES_SOURCE = 'junction-lanes'
+const LANES_LAYER = 'junction-lanes'
+const LANE_ICON_PREFIX = 'junction-lane-'
+const LANE_CHOSEN_SUFFIX = '-chosen'
+/** The lane arrows are drawn this many pixels square, as a pixel ratio of 2 (half that on screen). */
+const LANE_ICON_PIXELS = 96
+/** The arrow colours: the chosen lane yellow (as the route's arrows), the others white; and a dark casing. */
+const LANE_COLOURS = { normal: '#ffffff', chosen: '#ffd60a', casing: '#06232b' } as const
+/** How opaque each tier is drawn: the route's own lane at full, usable lanes bright, the rest dimmed. */
+const LANE_OPACITY: import('maplibre-gl').ExpressionSpecification = [
+  'match',
+  ['get', 'tier'],
+  'chosen',
+  1,
+  'usable',
+  0.85,
+  'blocked',
+  0.32,
+  1,
+]
 /** The arrow is drawn this many pixels square, as a pixel ratio of 2 (half that on screen). */
 const CHEVRON_PIXELS = 64
 /** The live map's style draws these, which the junction view does without: their images are drawn per frame
@@ -440,6 +463,8 @@ let map: MapInstance | null = null
 let ready = false
 /** The junction to show: the last `showJunction` asked for. */
 let wanted: JunctionView | null = null
+/** The lanes of the road into the junction, as last shown (`null`: none). */
+let wantedLanes: readonly LaneInfo[] | null = null
 /** Which map is the current one: a late creation or load for an older one changes nothing. */
 let generation = 0
 let resizing: number | null = null
@@ -491,6 +516,7 @@ export function detachJunctionMap({ remove = true }: { remove?: boolean } = {}):
   if (puck) puck.getElement().style.visibility = 'hidden'
   puck = null
   wantedTruck = null
+  wantedLanes = null
   if (!instance) return
   if (remove) instance.remove()
   else instance.getCanvas().style.visibility = 'hidden'
@@ -513,6 +539,22 @@ export function showJunction(view: JunctionView | null): void {
 export function showTruck(truck: { x: number; z: number; heading: number } | null): void {
   wantedTruck = truck
   applyTruck()
+}
+
+/**
+ * The lanes of the road into the junction, drawn as one arrow per lane on it (left to right as the driver sees
+ * them): the route's own lane yellow, usable lanes white, the rest dimmed. `null` or none: none shown.
+ */
+export function showLanes(lanes: readonly LaneInfo[] | null): void {
+  wantedLanes = lanes && lanes.length > 0 ? lanes : null
+  applyLanes()
+}
+
+/** Sets the lane source's data from `wantedLanes` (once the style has loaded). */
+function applyLanes(): void {
+  const instance = map
+  if (!instance || !ready) return
+  instance.getSource<GeoSource>(LANES_SOURCE)?.setData(lanesData(wantedLanes))
 }
 
 /** Puts the truck's marker where it is, turned the way it faces (the live map's `bearingOf`), when the panel shows. */
@@ -565,6 +607,7 @@ async function create(mine: number, element: HTMLElement, options: JunctionMapOp
     ready = true
     applyWanted(instance)
     applyTruck()
+    applyLanes()
   })
   observer = new ResizeObserver(() => scheduleResize(instance))
   observer.observe(element)
@@ -615,6 +658,39 @@ function addLayers(instance: MapInstance): void {
       'icon-size': 1.35,
     },
   })
+  // The lanes' arrows: the pictures (white, and yellow for the chosen lane), then their source and layer, above
+  // the route so the chosen lane's arrow isn't hidden by the line (it stands before the junction, not on it).
+  for (const key of LANE_ICON_KEYS) {
+    const base = `${LANE_ICON_PREFIX}${key}`
+    if (!instance.hasImage(base)) instance.addImage(base, laneIconImage(key, LANE_COLOURS.normal), { pixelRatio: 2 })
+    const chosen = `${base}${LANE_CHOSEN_SUFFIX}`
+    if (!instance.hasImage(chosen)) {
+      instance.addImage(chosen, laneIconImage(key, LANE_COLOURS.chosen), { pixelRatio: 2 })
+    }
+  }
+  if (!instance.getSource(LANES_SOURCE)) instance.addSource(LANES_SOURCE, { type: 'geojson', data: NO_LINE })
+  instance.addLayer({
+    id: LANES_LAYER,
+    type: 'symbol',
+    source: LANES_SOURCE,
+    layout: {
+      'symbol-placement': 'point',
+      'icon-image': [
+        'concat',
+        LANE_ICON_PREFIX,
+        ['get', 'key'],
+        ['case', ['==', ['get', 'tier'], 'chosen'], LANE_CHOSEN_SUFFIX, ''],
+      ],
+      // A lane's arrow turns with the road it's on: its `bearing` is the way the lane runs into the junction.
+      'icon-rotate': ['get', 'bearing'],
+      'icon-rotation-alignment': 'map',
+      'icon-allow-overlap': true,
+      'icon-ignore-placement': true,
+      'icon-pitch-alignment': 'map',
+      'icon-size': 0.95,
+    },
+    paint: { 'icon-opacity': LANE_OPACITY },
+  })
 }
 
 /** A white chevron, pointing up (north in the image: MapLibre turns it along the line), on nothing. */
@@ -639,6 +715,55 @@ function chevronImage(): ImageData {
   context.lineWidth = 18
   context.stroke()
   return context.getImageData(0, 0, CHEVRON_PIXELS, CHEVRON_PIXELS)
+}
+
+/** A lane's arrow as pixels for `map.addImage`: its paths stroked and filled, dark casing first, `colour` over. */
+function laneIconImage(key: LaneIconKey, colour: string): ImageData {
+  const canvas = document.createElement('canvas')
+  canvas.width = LANE_ICON_PIXELS
+  canvas.height = LANE_ICON_PIXELS
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('junction view: no 2d context for the lane arrows')
+  context.scale(LANE_ICON_PIXELS / 100, LANE_ICON_PIXELS / 100)
+  context.lineCap = 'round'
+  context.lineJoin = 'round'
+  const { shafts, heads } = laneArrowPaths(key)
+  // The casing: a wider, darker stroke behind both the tails and the heads.
+  context.strokeStyle = LANE_COLOURS.casing
+  context.fillStyle = LANE_COLOURS.casing
+  context.lineWidth = 16
+  for (const d of shafts) context.stroke(new Path2D(d))
+  for (const d of heads) {
+    context.stroke(new Path2D(d))
+    context.fill(new Path2D(d))
+  }
+  context.strokeStyle = colour
+  context.fillStyle = colour
+  context.lineWidth = 9
+  for (const d of shafts) context.stroke(new Path2D(d))
+  for (const d of heads) context.fill(new Path2D(d))
+  return context.getImageData(0, 0, LANE_ICON_PIXELS, LANE_ICON_PIXELS)
+}
+
+/**
+ * The lane arrows' data: one point per lane, `LANE_SETBACK_M` back along the lane from its centre at the
+ * junction's entrance node (so the arrows stand on the approach, not on the junction), turned the way the lane
+ * runs, keyed for the picture and with its tier (`laneGlyph.ts`).
+ */
+export function lanesData(lanes: readonly LaneInfo[] | null): LineData {
+  if (!lanes || lanes.length === 0) return NO_LINE
+  return {
+    type: 'FeatureCollection',
+    features: lanes.map((lane) => {
+      const point = laneArrowPoint(lane)
+      const feature = laneFeatureProps(lane)
+      return {
+        type: 'Feature' as const,
+        properties: { key: feature.key, bearing: feature.bearing, tier: feature.tier },
+        geometry: { type: 'Point' as const, coordinates: toLngLat(point[0], point[1]) },
+      }
+    }),
+  }
 }
 
 /** Brings the map to the junction last asked for (or hides it). */

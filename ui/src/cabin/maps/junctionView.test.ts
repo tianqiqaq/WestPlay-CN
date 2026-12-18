@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { LaneInfo } from '../../shared/host'
 import type { Guidance, Maneuver, TurnKind } from './guidance'
 import {
   bearingOfDirection,
@@ -12,6 +13,7 @@ import {
   junctionPickOf,
   junctionRealDistance,
   junctionViewOf,
+  lanesData,
 } from './junctionView'
 import type { Point, RouteNode } from './route'
 
@@ -388,5 +390,36 @@ describe("the junction view's constants", () => {
     expect(JUNCTION_AFTER_M).toBeGreaterThan(0)
     expect(JUNCTION_PAST_M).toBeGreaterThan(0)
     expect(JUNCTION_MAX_M).toBeGreaterThan(JUNCTION_PAST_M)
+  })
+})
+
+describe('lanesData', () => {
+  it('has no features without lanes', () => {
+    expect(lanesData(null)).toEqual({ type: 'FeatureCollection', features: [] })
+    expect(lanesData([])).toEqual({ type: 'FeatureCollection', features: [] })
+  })
+
+  it('puts each lane arrow 20 m back along its lane from the entrance node, turned the way it runs', () => {
+    const lanes: LaneInfo[] = [
+      { dirs: ['straight'], usable: true, chosen: false, trucks: true, at: [0, 10], dir: [0, -1] },
+      { dirs: ['right'], usable: true, chosen: true, trucks: true, at: [3.5, 10], dir: [0, -1] },
+      { dirs: ['left'], usable: false, chosen: false, trucks: false, at: [-3.5, 10], dir: [0, -1] },
+    ]
+    const data = lanesData(lanes) as unknown as {
+      features: {
+        properties: { key: string; bearing: number; tier: string }
+        geometry: { coordinates: [number, number] }
+      }[]
+    }
+    expect(data.features).toHaveLength(3)
+    expect(data.features.map((feature) => feature.properties)).toEqual([
+      { key: 'straight', bearing: 0, tier: 'usable' },
+      { key: 'right', bearing: 0, tier: 'chosen' },
+      { key: 'left', bearing: 0, tier: 'blocked' },
+    ])
+    // On the approach: 20 m back from z = 10 is z = 30, and the game's ground maps to lng, -lat.
+    const [lng, lat] = data.features[0].geometry.coordinates
+    expect(lng).toBeCloseTo(0, 6)
+    expect(lat).toBeCloseTo(-30 / 111319.49079327357, 6)
   })
 })

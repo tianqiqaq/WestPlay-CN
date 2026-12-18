@@ -603,15 +603,10 @@ impl RouteWays {
         Self { opened: None }
     }
 
-    /// The ways through the junctions of `nodes` (the route's map nodes, in order), and the turns there; read
-    /// from the game installed in the played profile's folder, or `games` (the folders WestPlay is set up in)
-    /// when no profile was played.
-    pub(crate) fn ways(
-        &mut self,
-        nodes: &[junctions::RouteNode],
-        played: &PlayedMap,
-        games: &[PathBuf],
-    ) -> Result<junctions::Ways, String> {
+    /// The game's files opened for the route's junctions: the game installed in the played profile's folder, or
+    /// `games` (the folders WestPlay is set up in) when no profile was played, with the profile's map mods over
+    /// it. Opened once and kept; another map's or mods opens them anew.
+    fn open(&mut self, played: &PlayedMap, games: &[PathBuf]) -> Result<&Junctions, String> {
         let played = played.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let install = played
             .as_ref()
@@ -622,10 +617,37 @@ impl RouteWays {
         if self.opened.as_ref().map(|(known, _)| known) != Some(&files) {
             self.opened = files.open().map(|junctions| (files, junctions));
         }
-        let Some((_, junctions)) = &self.opened else {
-            return Err(format!("the game's files in {} can't be read", install.display()));
-        };
+        self.opened
+            .as_ref()
+            .map(|(_, junctions)| junctions)
+            .ok_or_else(|| format!("the game's files in {} can't be read", install.display()))
+    }
+
+    /// The ways through the junctions of `nodes` (the route's map nodes, in order), and the turns there; read
+    /// from the game installed in the played profile's folder, or `games` (the folders WestPlay is set up in)
+    /// when no profile was played.
+    pub(crate) fn ways(
+        &mut self,
+        nodes: &[junctions::RouteNode],
+        played: &PlayedMap,
+        games: &[PathBuf],
+    ) -> Result<junctions::Ways, String> {
+        let junctions = self.open(played, games)?;
         junctions.junctions(nodes).map_err(|error| error.to_string())
+    }
+
+    /// The lanes entering the junction at `span` of the route `nodes` (its entry node and the node after it),
+    /// left to right from the driver's view; `None` when the route has no lanes there to show, or the game's
+    /// files aren't there (the same files `ways` reads).
+    pub(crate) fn approach_lanes(
+        &mut self,
+        nodes: &[junctions::RouteNode],
+        span: usize,
+        played: &PlayedMap,
+        games: &[PathBuf],
+    ) -> Option<Vec<junctions::ApproachLane>> {
+        let junctions = self.open(played, games).ok()?;
+        junctions.approach_lanes(nodes, span)
     }
 }
 

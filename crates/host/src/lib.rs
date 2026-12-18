@@ -509,6 +509,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         Option<String>,
         Option<String>,
     ) = (None, None, None);
+    // The game's route as the lanes of its next turn are read from: its map nodes (uid and place), its turns
+    // (by the node each starts at), and the node ahead of the truck (`routeNext`).
+    let mut route_nodes: Vec<westplay_mapdata::junctions::RouteNode> = Vec::new();
+    let mut route_maneuvers: Vec<(usize, westplay_mapdata::junctions::Maneuver)> = Vec::new();
+    let mut route_next: usize = 0;
+    // The lanes of the next turn's junction: what's been asked for (route and junction span), the message the
+    // page has, and what a reloaded page is sent (`Ready`).
+    let mut lanes = LanesState::default();
     // The game's weather, kept to send again when the page reloads.
     let weather_watch = WeatherWatch::start(bridge.clone());
     let mut weather_message: Option<String> = None;
@@ -620,6 +628,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut game_liveness = Liveness::default();
     // Whether a real game starting while the frame is drawn at more than its screen's size was logged.
     let mut game_while_scaled = false;
+    // Whether the simulated run stopped this turn: the page's route was its own, so the game's comes back below.
+    let mut restore_route = false;
     while !stop.load(Ordering::Relaxed) {
         pump_messages();
         host.heartbeat.fetch_add(1, Ordering::Release);
@@ -675,6 +685,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 log!("the simulated game closed: its web players are closed");
                 let _ = webview.post_json(&game_message(false));
             }
+            // The page's route was the simulated one (cleared as the run stopped): the game's own comes back
+            // below, after the simulated route's last messages.
+            restore_route = true;
         }
         sim_was_active = sim_active;
         // A captured frame that came before its turn goes out now that it's due.
@@ -1031,6 +1044,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
         }
 
+        // The route's messages for the page, posted after the lanes' (below): a new turn's old lanes are cleared
+        // before the turn they are for reaches the page.
+        let mut route_to_post: Vec<String> = Vec::new();
         while let Ok(update) = route_watch.updates.try_recv() {
             // The ways through a route's junctions come later: only for the route still shown.
             if let RouteUpdate::Paths { id, .. } = &update
@@ -1043,20 +1059,35 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             let offered = matches!(&update, RouteUpdate::Offered { .. });
             let message = route_message_for(&update);
             match update {
-                RouteUpdate::Next(_) => route_next_message = Some(message.clone()),
-                RouteUpdate::Paths { .. } => route_paths_message = Some(message.clone()),
+                RouteUpdate::Next(next) => {
+                    route_next = next;
+                    route_next_message = Some(message.clone());
+                }
+                RouteUpdate::Paths { maneuvers, .. } => {
+                    route_maneuvers = maneuvers;
+                    route_paths_message = Some(message.clone());
+                }
                 RouteUpdate::Offered { id, index, route: ways } => {
                     offered_ways.insert((id, index), ways);
                 }
                 RouteUpdate::Route { id, nodes, waypoints } => {
                     route_number = Some(id);
                     route_uids = Some(nodes.iter().map(|node| node.uid).collect());
+                    route_nodes = nodes
+                        .iter()
+                        .map(|node| westplay_mapdata::junctions::RouteNode { uid: node.uid, position: node.position })
+                        .collect();
+                    route_maneuvers.clear();
+                    route_next = 0;
                     route_waypoints = waypoints;
                     (route_message, route_paths_message, route_next_message) = (Some(message.clone()), None, None);
                 }
                 RouteUpdate::None => {
                     route_number = None;
                     route_uids = None;
+                    route_nodes.clear();
+                    route_maneuvers.clear();
+                    route_next = 0;
                     route_waypoints.clear();
                     (route_message, route_paths_message, route_next_message) = (Some(message.clone()), None, None);
                 }
@@ -1064,7 +1095,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             if sim::active() && !offered {
                 continue;
             }
-            let _ = webview.post_json(&message);
+            route_to_post.push(message.clone());
             // The player's stops along it, after the route itself (the page finds them in it).
             if route_message.as_deref() == Some(message.as_str()) {
                 let hidden = following.as_ref().map(|follow| follow.handover.handed()).unwrap_or_default();
@@ -1074,13 +1105,45 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     &route_waypoints,
                     &[hidden, &held_vias].concat(),
                 );
-                let _ = webview.post_json(&stops);
+                route_to_post.push(stops.clone());
                 route_stops_message = Some(stops);
             }
         }
         // The ways through the junctions of a route followed in the simulated run, read on their own thread.
         if let Some(answer) = ways_watch.answer() {
             sim::nav_ways(answer.id, answer.ways);
+        }
+        // The lanes of the next turn's junction: the first turn the truck has yet to take (at or after the node
+        // ahead less one, as the page's guidance picks it), for the route shown (the simulated one while it runs,
+        // else the game's). A new route or turn asks for its lanes (the page's old lanes are cleared meanwhile);
+        // only a changed lanes message is sent, and a reloaded page (`ready`) gets the one the page has.
+        let wanted = if sim::active() {
+            sim::nav_lane_target()
+        } else if let Some(id) = route_number.filter(|_| !route_maneuvers.is_empty()) {
+            let from = route_next.saturating_sub(1);
+            route_maneuvers.iter().filter(|(span, _)| *span >= from).map(|&(span, _)| span).min().map(|span| (id, span))
+        } else {
+            None
+        };
+        let (ask, clear) = lanes.target(wanted);
+        if let Some((id, span)) = ask {
+            // The route's nodes (uid and place): the simulated route's, read only when asked for, or the game's.
+            let nodes =
+                if sim::active() { sim::nav_lanes().map(|(_, _, nodes)| nodes) } else { Some(route_nodes.clone()) };
+            if let Some(nodes) = nodes {
+                ways_watch.ask_lanes(id, span, nodes, map_watch.played.clone(), config.game.get());
+            }
+        }
+        if let Some(message) = clear {
+            let _ = webview.post_json(&message);
+        }
+        if let Some(done) = ways_watch.lanes_answer()
+            && let Some(message) = lanes.answer(done.id, done.span, done.lanes.as_deref())
+        {
+            let _ = webview.post_json(&message);
+        }
+        for message in route_to_post {
+            let _ = webview.post_json(&message);
         }
 
         while let Ok(weather) = weather_watch.updates.try_recv() {
@@ -1163,6 +1226,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             let _ = webview.post_json(&message);
                         }
                     }
+                    // The lanes of the next turn's junction as the page has them (or none).
+                    let _ = webview.post_json(&lanes.resend());
                     if spotify.is_some() {
                         let _ = webview.post_json(&spotify::state_message(spotify_state.as_ref(), spotify_signing_in));
                         if let Some(playback) = &spotify_playback {
@@ -1528,6 +1593,15 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         // node as the truck passes one, and no route when it ends or the run stops.
         for message in sim::take_route_messages() {
             let _ = webview.post_json(&message);
+        }
+        // The simulated run stopped: the page's route was its own (now cleared); the game's own route comes back
+        // as the page had it (if the game has one), its lanes read anew from it.
+        if std::mem::take(&mut restore_route) {
+            for message in
+                route_message.iter().chain(&route_stops_message).chain(&route_paths_message).chain(&route_next_message)
+            {
+                let _ = webview.post_json(message);
+            }
         }
         if let Some(routes) = planner.answer() {
             let _ = webview.post_json(&routes);
@@ -3448,6 +3522,90 @@ const FOLLOWING: u32 = 1 << 31;
 
 /// `{"type":"followed","id":4,"follows":true,"answer":"done"}`: whether the game's GPS follows the route the
 /// player picked (`answer`: "ownWay" when it takes another way however held, else the game's answer).
+/// The lanes of the next turn's junction, as the page shows them: the message the page has (for a reloaded page
+/// too), and the route and junction span they are for (or were asked for). A new route, turn or node ahead asks
+/// for its lanes: the page's old lanes are cleared until the new ones are read, an answer for another ask is
+/// ignored, and only a changed lanes message is sent.
+#[derive(Default)]
+struct LanesState {
+    /// The route and junction span the lanes are for (`None`: none wanted: no route, or no turn ahead).
+    asked: Option<(u32, usize)>,
+    /// The message the page has: the lanes last sent, or the empty array; `None` until one is sent.
+    message: Option<String>,
+}
+
+impl LanesState {
+    /// The lanes wanted now (`wanted`: route and junction span) changed from what was asked before: the ask to
+    /// make (when there are lanes to read), and the message to send to clear the page's lanes (when they changed,
+    /// to the empty array).
+    fn target(&mut self, wanted: Option<(u32, usize)>) -> (Option<(u32, usize)>, Option<String>) {
+        if wanted == self.asked {
+            return (None, None);
+        }
+        self.asked = wanted;
+        let empty = lanes_message(&[]);
+        let same = match self.message.as_deref() {
+            None => true,
+            Some(sent) => sent == empty.as_str(),
+        };
+        if same {
+            if self.message.is_none() {
+                self.message = Some(empty);
+            }
+            (wanted, None)
+        } else {
+            self.message = Some(empty.clone());
+            (wanted, Some(empty))
+        }
+    }
+
+    /// A lanes answer for `(id, span)`: the message to send when it is the lanes wanted now and changed the
+    /// page's (else none).
+    fn answer(
+        &mut self,
+        id: u32,
+        span: usize,
+        lanes: Option<&[westplay_mapdata::junctions::ApproachLane]>,
+    ) -> Option<String> {
+        if self.asked != Some((id, span)) {
+            return None;
+        }
+        let message = lanes_message(lanes.unwrap_or(&[]));
+        if self.message.as_deref() == Some(message.as_str()) {
+            return None;
+        }
+        self.message = Some(message.clone());
+        Some(message)
+    }
+
+    /// What a reloaded page (`ready`) is sent: the lanes the page had (the empty array if none were sent).
+    fn resend(&self) -> String {
+        self.message.clone().unwrap_or_else(|| lanes_message(&[]))
+    }
+}
+
+/// `{"type":"lanes","lanes":[...]}`: the lanes entering the next junction, left to right from the driver's view:
+/// each lane's directions (`straight`, `left`, `right`, `u-turn`), whether the route can be taken from it
+/// (`usable`), whether it is the lane the route takes (`chosen`), whether trucks may use it (`trucks`), where its
+/// centre is at the entry (`at`, world metres x/z) and the way into the junction (`dir`, unit, x/z).
+fn lanes_message(lanes: &[westplay_mapdata::junctions::ApproachLane]) -> String {
+    let lanes: Vec<serde_json::Value> = lanes
+        .iter()
+        .map(|lane| {
+            let dirs: Vec<&str> = lane.dirs.iter().map(|dir| dir.name()).collect();
+            serde_json::json!({
+                "dirs": dirs,
+                "usable": lane.usable,
+                "chosen": lane.chosen,
+                "trucks": lane.trucks,
+                "at": [lane.at[0], lane.at[1]],
+                "dir": [lane.dir[0], lane.dir[1]],
+            })
+        })
+        .collect();
+    serde_json::json!({ "type": "lanes", "lanes": lanes }).to_string()
+}
+
 fn followed_message(id: u32, follows: bool, answer: &str) -> String {
     serde_json::json!({ "type": "followed", "id": id, "follows": follows, "answer": answer }).to_string()
 }
@@ -3608,6 +3766,79 @@ mod tests {
         let status = super::Status { scale: 1.5, ..Default::default() };
         let json = serde_json::to_value(&status).expect("JSON");
         assert_eq!(json["scale"], 1.5);
+    }
+
+    #[test]
+    fn lanes_are_left_to_right_with_their_directions_and_flags() {
+        use westplay_mapdata::junctions::{ApproachLane, LaneDir};
+        let lane = |dirs: Vec<LaneDir>, usable: bool, chosen: bool, trucks: bool, x: f32| ApproachLane {
+            dirs,
+            usable,
+            chosen,
+            trucks,
+            at: [x, 10.0],
+            dir: [0.0, -1.0],
+        };
+        let lanes = vec![
+            lane(vec![LaneDir::Left], false, false, true, -1.5),
+            lane(vec![LaneDir::Straight, LaneDir::Right], true, true, true, 1.5),
+            lane(vec![LaneDir::UTurn], false, false, false, 3.5),
+        ];
+        let message: serde_json::Value = serde_json::from_str(&super::lanes_message(&lanes)).expect("JSON");
+        assert_eq!(message["type"], "lanes");
+        let list = message["lanes"].as_array().expect("lanes");
+        assert_eq!(list.len(), 3);
+        // Left to right as the payload gives them; directions by their names.
+        assert_eq!(list[0]["dirs"], serde_json::json!(["left"]));
+        assert_eq!(list[1]["dirs"], serde_json::json!(["straight", "right"]));
+        assert_eq!(list[2]["dirs"], serde_json::json!(["u-turn"]));
+        assert_eq!(list[1]["usable"], true);
+        assert_eq!(list[1]["chosen"], true);
+        assert_eq!(list[1]["trucks"], true);
+        assert_eq!(list[0]["usable"], false);
+        assert_eq!(list[2]["trucks"], false);
+        assert_eq!(list[0]["at"], serde_json::json!([-1.5, 10.0]));
+        assert_eq!(list[0]["dir"], serde_json::json!([0.0, -1.0]));
+        assert_eq!(list[0]["at"][0], -1.5);
+        assert_eq!(list[2]["at"][0], 3.5);
+        // No lanes: an empty array.
+        let empty: serde_json::Value = serde_json::from_str(&super::lanes_message(&[])).expect("JSON");
+        assert_eq!(empty, serde_json::json!({ "type": "lanes", "lanes": [] }));
+    }
+
+    #[test]
+    fn lanes_are_sent_only_when_they_change_and_cleared_with_the_route() {
+        use westplay_mapdata::junctions::{ApproachLane, LaneDir};
+        let lane = |x: f32, chosen: bool| ApproachLane {
+            dirs: vec![LaneDir::Straight],
+            usable: true,
+            chosen,
+            trucks: true,
+            at: [x, 0.0],
+            dir: [0.0, -1.0],
+        };
+        let mut lanes = super::LanesState::default();
+        let empty = super::lanes_message(&[]);
+        assert_eq!(lanes.resend(), empty);
+        // A route's next turn: ask for its lanes; nothing was on the page yet, so nothing is cleared.
+        assert_eq!(lanes.target(Some((7, 3))), (Some((7, 3)), None));
+        let sent = lanes.answer(7, 3, Some(&[lane(0.0, false), lane(3.0, true)])).expect("the lanes");
+        assert_ne!(sent, empty);
+        // The same lanes again: not sent.
+        assert_eq!(lanes.answer(7, 3, Some(&[lane(0.0, false), lane(3.0, true)])), None);
+        // An answer for another ask is ignored.
+        assert_eq!(lanes.answer(7, 4, Some(&[lane(0.0, true)])), None);
+        // The next turn: the old lanes are cleared until the new ones are read.
+        let (ask, clear) = lanes.target(Some((7, 5)));
+        assert_eq!((ask, clear.as_deref()), (Some((7, 5)), Some(empty.as_str())));
+        assert_eq!(lanes.answer(7, 5, None), None, "no lanes: the page already has none");
+        assert_eq!(lanes.target(Some((7, 6))), (Some((7, 6)), None));
+        let _ = lanes.answer(7, 6, Some(&[lane(1.0, true)]));
+        // No route (or stopped): the page's lanes are cleared once.
+        let (ask, clear) = lanes.target(None);
+        assert_eq!((ask, clear.as_deref()), (None, Some(empty.as_str())));
+        assert_eq!(lanes.target(None), (None, None));
+        assert_eq!(lanes.resend(), empty);
     }
 
     #[test]

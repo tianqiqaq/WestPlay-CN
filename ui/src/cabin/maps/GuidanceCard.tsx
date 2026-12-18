@@ -4,6 +4,7 @@ import { formatTripDistance } from '../../shared/format'
 import { useLive } from '../state/store'
 import { type Strings, useText } from '../state/text'
 import { guidanceOf, type Maneuver, NOW_WITHIN, type Step } from './guidance'
+import { LaneGuide } from './LaneGuide'
 import { ManeuverGlyph } from './ManeuverGlyph'
 
 /** A step as the store can compare it: the maneuver itself (the route's own object, the same from one
@@ -138,6 +139,7 @@ export function GuidanceCard({ variant }: { variant: 'widget' | 'banner' }) {
           </div>
         </div>
       </div>
+      {variant === 'widget' && <LaneGuide variant="widget" />}
     </article>
   )
   // On the Dashboard the card sits in a slot that grows into the column as it comes and shrinks as it goes.

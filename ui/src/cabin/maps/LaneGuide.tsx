@@ -1,0 +1,65 @@
+import type { LaneDir } from '../../shared/host'
+import { junctionCardOf } from '../dashboard/junctionCard'
+import { useLive } from '../state/store'
+import { laneArrowPaths, laneIconKey, lanePassable } from './laneGlyph'
+import './laneGuide.css'
+
+/**
+ * The lane guide: the lanes of the road into the next turn, left to right as the driver sees them, each a lane's
+ * arrows (one for every way it goes). What Gaode shows over the road: the lanes the route can take lit, the ones
+ * it can't dimmed, the lane the route actually takes brightest.
+ *
+ * It shows with the junction view's approach (`junctionCardOf().following`: a turn close ahead, not yet past):
+ * nothing while there's no turn near, no lanes, or the truck is coming out of the turn just passed. The GPS's
+ * scaled distances are no measure of "close" (junctionView.ts explains), so the same junction state decides.
+ *
+ * Two dialects: a glass card of its own under the Maps app's turn banner (MapView.tsx's guidance stack), and
+ * inside the Dashboard's turn-by-turn widget (GuidanceCard.tsx), where the guidance card's blue glass is the
+ * background.
+ */
+export function LaneGuide({ variant }: { variant: 'banner' | 'widget' }) {
+  const following = useLive((state) => junctionCardOf(state).following)
+  const lanes = useLive((state) => state.lanes)
+  if (!following || lanes.length === 0) return null
+  return (
+    <div
+      className={`lane-guide lane-guide-${variant}${variant === 'banner' ? ' glass' : ''}`}
+      role="group"
+      aria-label="Lanes"
+    >
+      {lanes.map((lane, index) => (
+        <LaneGlyph
+          key={`${index}:${lane.dirs.join(',')}`}
+          dirs={lane.dirs}
+          passable={lanePassable(lane)}
+          chosen={lane.chosen && lanePassable(lane)}
+        />
+      ))}
+    </div>
+  )
+}
+
+/** One lane: its arrows, lit (passable), brightest (chosen), or dimmed. */
+function LaneGlyph({ dirs, passable, chosen }: { dirs: readonly LaneDir[]; passable: boolean; chosen: boolean }) {
+  const { shafts, heads } = laneArrowPaths(laneIconKey(dirs))
+  return (
+    <div className={`lane-guide-lane${passable ? ' passable' : ''}${chosen ? ' chosen' : ''}`} aria-hidden>
+      <svg viewBox="0 0 100 100" className="lane-glyph">
+        {shafts.map((d, index) => (
+          <path
+            key={`s${index}`}
+            d={d}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={9}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        ))}
+        {heads.map((d, index) => (
+          <path key={`h${index}`} d={d} fill="currentColor" />
+        ))}
+      </svg>
+    </div>
+  )
+}

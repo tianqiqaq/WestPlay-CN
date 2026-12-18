@@ -81,6 +81,56 @@ pub struct Maneuver {
     pub angle: f32,
 }
 
+/// Where an entry lane at a junction can go, as a driver sees it: straight on, or to the left or right of
+/// the way in (slight turns and lanes kept to on one side included); `UTurn` back the way it came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LaneDir {
+    Straight,
+    Left,
+    Right,
+    UTurn,
+}
+
+impl LaneDir {
+    /// Its name, as the page knows it (`"straight"`, `"u-turn"`…).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Straight => "straight",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::UTurn => "u-turn",
+        }
+    }
+
+    /// A fixed order for a lane's directions (the page makes nothing of it).
+    fn rank(self) -> u8 {
+        match self {
+            Self::Straight => 0,
+            Self::Left => 1,
+            Self::Right => 2,
+            Self::UTurn => 3,
+        }
+    }
+}
+
+/// A lane entering a junction at its entry node: where it is, the way it enters, and what it can do.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApproachLane {
+    /// The directions this lane can go to: every prefab exit node its curves reach, by the way out's angle
+    /// from the way in (all of them, whether a truck may take them).
+    pub dirs: Vec<LaneDir>,
+    /// A truck may drive this lane to the route's exit node (`nodes[span + 1]`).
+    pub usable: bool,
+    /// The lane the route through the prefab uses.
+    pub chosen: bool,
+    /// Trucks may drive this lane (any of its curves is a truck's; [`Prefab::lanes`]).
+    pub trucks: bool,
+    /// The lane's middle at the entry node, world metres (x east, z south).
+    pub at: Point,
+    /// The unit direction entering the prefab, world (x east, z south).
+    pub dir: Point,
+}
+
 /// The way the route takes through one junction: from the node at index `span` of the route to the next,
 /// its points (metres, x z, starting and ending right on the two nodes), and its turn there if it has a
 /// choice.
@@ -130,23 +180,8 @@ impl Junctions {
     /// The way through each prefab the route `nodes` crosses (each pair of consecutive nodes that are ends
     /// of one prefab), and its turn there; and where the route runs across its roads.
     pub fn junctions(&self, nodes: &[RouteNode]) -> Result<Ways, MapError> {
-        // Every sector a node is in, and those around it (a prefab and its nodes may lie in different ones).
-        let sectors: BTreeSet<(i32, i32)> = nodes
-            .iter()
-            .flat_map(|node| {
-                let (x, z) = world::sector_of(node.position);
-                (x - 1..=x + 1).flat_map(move |x| (z - 1..=z + 1).map(move |z| (x, z)))
-            })
-            .collect();
-        let map = world::load_sectors(&self.files, &self.map, &sectors)?;
-        let mut prefabs_at: HashMap<u64, Vec<usize>> = HashMap::new();
-        for (index, item) in map.items.iter().enumerate() {
-            if let ItemData::Prefab { nodes, .. } = &item.data {
-                for &uid in nodes {
-                    prefabs_at.entry(uid).or_default().push(index);
-                }
-            }
-        }
+        let map = world::load_sectors(&self.files, &self.map, &sectors_around(nodes))?;
+        let prefabs_at = prefabs_by_node(&map);
         let mut prefabs = Prefabs::new(&self.files, &self.definitions);
         let shifted = shifted_nodes(&map, &self.definitions, &self.looks, &mut prefabs, &prefabs_at, nodes);
         let mut junctions = Vec::new();
@@ -154,38 +189,22 @@ impl Junctions {
         // first and last) the line is exactly on them: where it passes a barrier (a toll booth, a border gate: the one it
         // drives through), there; where trucks are kept to lanes of their own with no barrier on them, the middle.
         let mut on_lanes: HashMap<usize, [f32; 2]> = HashMap::new();
-        for (span, pair) in nodes.windows(2).enumerate() {
-            let (from, to) = (pair[0], pair[1]);
-            let Some(items) = prefabs_at.get(&from.uid) else { continue };
-            for &index in items {
-                let ItemData::Prefab { model, nodes: ends, origin, .. } = &map.items[index].data else { continue };
-                let (Some(a), Some(b)) =
-                    (ends.iter().position(|&uid| uid == from.uid), ends.iter().position(|&uid| uid == to.uid))
-                else {
-                    continue;
-                };
-                let Some(prefab) = prefabs.get(*model) else { continue };
-                let count = prefab.nodes.len();
-                let (Some(first), Some(origin_node)) =
-                    (ends.first().and_then(|uid| map.nodes.get(uid)), prefab.nodes.get(*origin as usize))
-                else {
-                    continue;
-                };
-                let own = |world: usize| geometry::prefab_own_node(world, *origin as usize, count);
-                let Some(path) = prefab.path(own(a), own(b)) else { continue };
-                let placement = PrefabPlacement::new(origin_node, first);
-                let placed: Vec<Point> = path.iter().map(|&p| placement.place(p)).collect();
-                let barriers = prefab
-                    .lanes(own(a), own(b))
-                    .and_then(|(chain, _)| barriers_along(prefab, &chain, &path, &self.definitions.barriers));
-                if let Some(along) = barriers {
-                    on_lanes.insert(span, along);
-                } else if prefab.trucks_kept_apart(own(a), own(b)) {
-                    on_lanes.insert(span, [0.5, 0.5]);
-                }
-                junctions.push(Junction { span, path: placed, maneuver: maneuver(prefab, own(a), own(b)) });
-                break;
+        for span in 0..nodes.len().saturating_sub(1) {
+            let Some((a, b, prefab, placement)) = placed_prefab(&map, &mut prefabs, &prefabs_at, nodes, span, true)
+            else {
+                continue;
+            };
+            let Some(path) = prefab.path(a, b) else { continue };
+            let placed: Vec<Point> = path.iter().map(|&p| placement.place(p)).collect();
+            let barriers = prefab
+                .lanes(a, b)
+                .and_then(|(chain, _)| barriers_along(prefab, &chain, &path, &self.definitions.barriers));
+            if let Some(along) = barriers {
+                on_lanes.insert(span, along);
+            } else if prefab.trucks_kept_apart(a, b) {
+                on_lanes.insert(span, [0.5, 0.5]);
             }
+            junctions.push(Junction { span, path: placed, maneuver: maneuver(prefab, a, b) });
         }
         // Each way through a junction ends where the route runs on the roads there; between two junctions,
         // on the way in's end (the lanes of the one meet the other's).
@@ -228,6 +247,197 @@ impl Junctions {
             nodes.iter().map(|node| map.nodes.get(&node.uid).map_or([1.0, 0.0], geometry::node_forward)).collect();
         Ok(Ways { junctions, shifts, forward })
     }
+
+    /// The lanes entering the prefab the route's `span` crosses (`nodes[span]` into it, [`Ways::junctions`]),
+    /// from the driver's left to right; [`ApproachLane`] says where each can go and which ones the route
+    /// takes. `None` where the span has no prefab here, or no entry lanes are plausible ([`lanes::lanes_at`]).
+    pub fn approach_lanes(&self, nodes: &[RouteNode], span: usize) -> Option<Vec<ApproachLane>> {
+        if span.checked_add(1)? >= nodes.len() {
+            return None;
+        }
+        let map = world::load_sectors(&self.files, &self.map, &sectors_around(nodes)).ok()?;
+        let prefabs_at = prefabs_by_node(&map);
+        let mut prefabs = Prefabs::new(&self.files, &self.definitions);
+        let (from, to, prefab, placement) = placed_prefab(&map, &mut prefabs, &prefabs_at, nodes, span, false)?;
+        prefab_approach_lanes(prefab, from, to, &placement)
+    }
+}
+
+/// Every sector a node is in, and those around it (a prefab and its nodes may lie in different ones).
+fn sectors_around(nodes: &[RouteNode]) -> BTreeSet<(i32, i32)> {
+    nodes
+        .iter()
+        .flat_map(|node| {
+            let (x, z) = world::sector_of(node.position);
+            (x - 1..=x + 1).flat_map(move |x| (z - 1..=z + 1).map(move |z| (x, z)))
+        })
+        .collect()
+}
+
+/// Each prefab item's world nodes, by uid, and which item each is.
+fn prefabs_by_node(map: &world::Map) -> HashMap<u64, Vec<usize>> {
+    let mut prefabs_at: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (index, item) in map.items.iter().enumerate() {
+        if let ItemData::Prefab { nodes, .. } = &item.data {
+            for &uid in nodes {
+                prefabs_at.entry(uid).or_default().push(index);
+            }
+        }
+    }
+    prefabs_at
+}
+
+/// The prefab the route's span enters at `nodes[span]` and leaves at `nodes[span + 1]`, placed on the map:
+/// the two of its own nodes, the prefab, and its placement. With `needs_path`, only a prefab with a truck way
+/// between them (as [`Junctions::junctions`] takes).
+fn placed_prefab<'a>(
+    map: &world::Map,
+    prefabs: &'a mut Prefabs<'_>,
+    prefabs_at: &HashMap<u64, Vec<usize>>,
+    nodes: &[RouteNode],
+    span: usize,
+    needs_path: bool,
+) -> Option<(usize, usize, &'a Prefab, PrefabPlacement)> {
+    let (from, to) = (nodes.get(span)?.uid, nodes.get(span + 1)?.uid);
+    // The candidate is chosen while the prefabs are borrowed only for its checks; the returned one borrow is
+    // taken once after the loop.
+    let mut candidate = None;
+    for &index in prefabs_at.get(&from)? {
+        let ItemData::Prefab { model, nodes: ends, origin, .. } = &map.items.get(index)?.data else { continue };
+        let (Some(a), Some(b)) = (ends.iter().position(|&uid| uid == from), ends.iter().position(|&uid| uid == to))
+        else {
+            continue;
+        };
+        let Some(first) = ends.first().and_then(|uid| map.nodes.get(uid)) else { continue };
+        let Some(prefab) = prefabs.get(*model) else { continue };
+        let count = prefab.nodes.len();
+        let Some(origin_node) = prefab.nodes.get(*origin as usize) else { continue };
+        let own = |world: usize| geometry::prefab_own_node(world, *origin as usize, count);
+        let (a, b) = (own(a), own(b));
+        if needs_path && prefab.path(a, b).is_none() {
+            continue;
+        }
+        candidate = Some((*model, a, b, PrefabPlacement::new(origin_node, first)));
+        break;
+    }
+    let (model, a, b, placement) = candidate?;
+    let prefab = prefabs.get(model)?;
+    Some((a, b, prefab, placement))
+}
+
+/// The entry lanes of `prefab` at its own node `from` for a route leaving at its node `to`, placed by
+/// `placement`: curves starting at one place are one lane; left to right from the driver's view.
+fn prefab_approach_lanes(
+    prefab: &Prefab,
+    from: usize,
+    to: usize,
+    placement: &PrefabPlacement,
+) -> Option<Vec<ApproachLane>> {
+    let entry = prefab.nodes.get(from)?;
+    if lanes::lanes_at(prefab, from).is_empty() {
+        return None;
+    }
+    let target = prefab.nodes.get(to)?.curves_out.as_slice();
+    // Curves starting at one place are one lane, parting there.
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for &curve in &entry.curves_in {
+        let Some(at) = prefab.curves.get(curve) else { continue };
+        let same = groups.iter_mut().find(|lane| {
+            prefab
+                .curves
+                .get(lane[0])
+                .is_some_and(|first| (first.start[0] - at.start[0]).hypot(first.start[1] - at.start[1]) < SAME_LANE)
+        });
+        match same {
+            Some(lane) => lane.push(curve),
+            None => groups.push(vec![curve]),
+        }
+    }
+    if groups.is_empty() {
+        return None;
+    }
+    let way_in = unit(entry.direction).unwrap_or([0.0, -1.0]);
+    // The lane the route takes through the prefab: its truck way's first curve.
+    let chosen = prefab.lanes(from, to).and_then(|(chain, _)| chain.first().copied());
+    let mut found: Vec<(f32, ApproachLane)> = Vec::with_capacity(groups.len());
+    for group in &groups {
+        let Some(first) = prefab.curves.get(group[0]) else { continue };
+        let start = first.start;
+        let dir = unit(first.start_direction).unwrap_or(way_in);
+        let reachable = lanes::reachable(prefab, group);
+        let mut dirs: Vec<LaneDir> = Vec::new();
+        for node in &prefab.nodes {
+            if !reachable.iter().any(|curve| node.curves_out.contains(curve)) {
+                continue;
+            }
+            // A way out at a node goes back against the node's direction (which points into the prefab).
+            let Some(way_out) = unit([-node.direction[0], -node.direction[1]]) else { continue };
+            let angle = signed_angle(dir, way_out);
+            let lane_dir = if angle.abs() < STRAIGHT {
+                LaneDir::Straight
+            } else if angle.abs() >= SHARP {
+                LaneDir::UTurn
+            } else if angle > 0.0 {
+                LaneDir::Right
+            } else {
+                LaneDir::Left
+            };
+            if !dirs.contains(&lane_dir) {
+                dirs.push(lane_dir);
+            }
+        }
+        dirs.sort_by_key(|dir| dir.rank());
+        let trucks = group.iter().any(|&curve| prefab.curves.get(curve).is_some_and(|curve| curve.trucks));
+        let usable = group.iter().any(|&curve| truck_reaches(prefab, curve, target));
+        let at = placement.place(start);
+        let ahead = placement.place([start[0] + dir[0], start[1] + dir[1]]);
+        let world_dir = unit([ahead[0] - at[0], ahead[1] - at[1]]).unwrap_or(dir);
+        let offset = lanes::right_of(way_in, [start[0] - entry.position[0], start[1] - entry.position[1]]);
+        found.push((
+            offset,
+            ApproachLane {
+                dirs,
+                usable,
+                chosen: chosen.is_some_and(|curve| group.contains(&curve)),
+                trucks,
+                at,
+                dir: world_dir,
+            },
+        ));
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Some(found.into_iter().map(|(_, lane)| lane).collect())
+}
+
+/// `d` as a unit vector, unless it's zero or not finite.
+fn unit(d: Point) -> Option<Point> {
+    let length = d[0].hypot(d[1]);
+    (length.is_finite() && length > 1e-6).then(|| [d[0] / length, d[1] / length])
+}
+
+/// Whether a truck can drive from `curve` (it must be one trucks may drive) along curves trucks may drive
+/// to one of `target`.
+fn truck_reaches(prefab: &Prefab, curve: usize, target: &[usize]) -> bool {
+    let Some(first) = prefab.curves.get(curve) else { return false };
+    if !first.trucks {
+        return false;
+    }
+    let mut seen = vec![false; prefab.curves.len()];
+    let mut stack = vec![curve];
+    while let Some(curve) = stack.pop() {
+        if std::mem::replace(&mut seen[curve], true) {
+            continue;
+        }
+        if target.contains(&curve) {
+            return true;
+        }
+        for &next in &prefab.curves[curve].next {
+            if next < seen.len() && !seen[next] && prefab.curves[next].trucks {
+                stack.push(next);
+            }
+        }
+    }
+    false
 }
 
 /// Less than this between a road's two surfaces is them meeting, metres: one asphalt (the gaps the game's looks have are none
@@ -825,5 +1035,154 @@ mod tests {
         let path = onto_ends_from_lanes(&lanes, [0.0, 0.0], [40.0, 0.0], [0.25, 0.75]);
         assert_eq!((path[1], path[2], path[3]), ([10.0, 12.0], [20.0, 12.0], [30.0, 12.0]));
         assert_eq!((path[0], path[4]), ([0.0, 0.0], [40.0, 0.0]));
+    }
+
+    /// A navigation curve of an approach-lane fixture: from the prefab node `from` at `start`, entering
+    /// along `start_direction`, to the node `to` at `end`; trucks can drive it unless `trucks` is false.
+    struct Spec {
+        from: usize,
+        start: Point,
+        to: usize,
+        end: Point,
+        next: &'static [usize],
+        trucks: bool,
+    }
+
+    fn spec(from: usize, start: Point, to: usize, end: Point, next: &'static [usize]) -> Spec {
+        Spec { from, start, to, end, next, trucks: true }
+    }
+
+    /// A prefab of the approach-lane fixtures: nodes `(position, direction into the prefab)` and curves.
+    fn approach_prefab(ends: &[(Point, Point)], specs: &[Spec]) -> Prefab {
+        let nodes = ends
+            .iter()
+            .enumerate()
+            .map(|(i, &(position, direction))| PrefabNode {
+                height: 0.0,
+                position,
+                direction,
+                lanes: 0,
+                curves_in: (0..specs.len()).filter(|&c| specs[c].from == i).collect(),
+                curves_out: (0..specs.len()).filter(|&c| specs[c].to == i).collect(),
+                rise: 0.0,
+                terrain_points: Vec::new(),
+            })
+            .collect();
+        let curves = specs
+            .iter()
+            .map(|s| {
+                let length = ((s.end[0] - s.start[0]).powi(2) + (s.end[1] - s.start[1]).powi(2)).sqrt().max(0.1);
+                let away = [(s.end[0] - s.start[0]) / length, (s.end[1] - s.start[1]) / length];
+                NavCurve {
+                    heights: [0.0, 0.0],
+                    start: s.start,
+                    end: s.end,
+                    start_direction: [0.0, -1.0],
+                    end_direction: away,
+                    rotations: [[1.0, 0.0, 0.0, 0.0]; 2],
+                    length,
+                    next: s.next.to_vec(),
+                    trucks: s.trucks,
+                    semaphore: None,
+                }
+            })
+            .collect();
+        Prefab { nodes, map_points: Vec::new(), spawn_points: Vec::new(), triggers: Vec::new(), curves }
+    }
+
+    /// The prefab placed at its own origin (the first node), in the world as it is in its own space.
+    fn placed_in_place(prefab: &Prefab) -> PrefabPlacement {
+        let origin = &prefab.nodes[0];
+        let world = crate::sector::Node {
+            uid: 1,
+            position: [origin.position[0], 0.0, origin.position[1]],
+            rotation: [1.0, 0.0, 0.0, 0.0],
+            backward_item: 0,
+            forward_item: 0,
+            flags: 0,
+        };
+        PrefabPlacement::new(origin, &world)
+    }
+
+    #[test]
+    fn approach_lanes_say_where_each_can_go_in_order_left_to_right() {
+        let (south, east, north, west) = ([0.0, 20.0], [20.0, 0.0], [0.0, -20.0], [-20.0, 0.0]);
+        let prefab = approach_prefab(
+            &[(south, [0.0, -1.0]), (east, [-1.0, 0.0]), (north, [0.0, 1.0]), (west, [1.0, 0.0])],
+            &[
+                // Left lane: west (left).
+                spec(0, [-9.0, 20.0], 3, west, &[]),
+                // Second lane: straight on.
+                spec(0, [-4.5, 20.0], 2, north, &[]),
+                // Middle lane: two curves parting there, straight on and right.
+                spec(0, [0.0, 20.0], 2, north, &[]),
+                spec(0, [0.0, 20.0], 1, east, &[]),
+                // Right lane: east (right).
+                spec(0, [4.5, 20.0], 1, east, &[]),
+                // A car-only lane.
+                Spec { trucks: false, ..spec(0, [9.0, 20.0], 1, east, &[]) },
+            ],
+        );
+        let lanes = prefab_approach_lanes(&prefab, 0, 2, &placed_in_place(&prefab)).unwrap();
+        assert_eq!(lanes.len(), 5);
+        assert_eq!(
+            lanes.iter().map(|lane| lane.at).collect::<Vec<_>>(),
+            [[-9.0, 20.0], [-4.5, 20.0], [0.0, 20.0], [4.5, 20.0], [9.0, 20.0]]
+        );
+        assert!(lanes.iter().all(|lane| lane.dir[0].abs() < 1e-6 && (lane.dir[1] + 1.0).abs() < 1e-6));
+        assert_eq!(lanes[0].dirs, vec![LaneDir::Left]);
+        assert!(!lanes[0].usable && !lanes[0].chosen && lanes[0].trucks);
+        assert_eq!(lanes[1].dirs, vec![LaneDir::Straight]);
+        assert!(lanes[1].usable && !lanes[1].chosen);
+        assert_eq!(lanes[2].dirs, vec![LaneDir::Straight, LaneDir::Right]);
+        assert!(lanes[2].usable && lanes[2].chosen);
+        assert_eq!(lanes[3].dirs, vec![LaneDir::Right]);
+        assert!(!lanes[3].usable && !lanes[3].chosen);
+        assert_eq!(lanes[4].dirs, vec![LaneDir::Right]);
+        assert!(!lanes[4].trucks && !lanes[4].usable);
+        assert_eq!(
+            [LaneDir::Straight, LaneDir::Left, LaneDir::Right, LaneDir::UTurn].map(LaneDir::name),
+            ["straight", "left", "right", "u-turn"]
+        );
+    }
+
+    #[test]
+    fn an_approach_lane_turning_back_is_a_u_turn() {
+        let (south, north) = ([0.0, 20.0], [0.0, -20.0]);
+        let prefab = approach_prefab(
+            &[(south, [0.0, -1.0]), (north, [0.0, 1.0])],
+            &[
+                // Straight on, along the road.
+                spec(0, [0.0, 20.0], 1, north, &[]),
+                // A U-turn: in at the south node and back out at it.
+                spec(0, [4.5, 20.0], 0, [0.0, 20.0], &[]),
+            ],
+        );
+        let lanes = prefab_approach_lanes(&prefab, 0, 1, &placed_in_place(&prefab)).unwrap();
+        assert_eq!(lanes.len(), 2);
+        assert_eq!(lanes[0].at, [0.0, 20.0]);
+        assert_eq!(lanes[0].dirs, vec![LaneDir::Straight]);
+        assert!(lanes[0].usable && lanes[0].chosen);
+        assert_eq!(lanes[1].at, [4.5, 20.0]);
+        assert_eq!(lanes[1].dirs, vec![LaneDir::UTurn]);
+        assert!(!lanes[1].usable && !lanes[1].chosen);
+    }
+
+    #[test]
+    fn no_entry_lanes_or_no_junction_gives_no_approach_lanes() {
+        let (south, north) = ([0.0, 20.0], [0.0, -20.0]);
+        // Only an outbound lane at the entry: no lane goes in.
+        let outbound =
+            approach_prefab(&[(south, [0.0, -1.0]), (north, [0.0, 1.0])], &[spec(1, [0.0, -20.0], 0, south, &[])]);
+        assert_eq!(prefab_approach_lanes(&outbound, 0, 1, &placed_in_place(&outbound)), None);
+        // Entry lanes far from their node aren't a road's (lanes_at's plausibility).
+        let far =
+            approach_prefab(&[(south, [0.0, -1.0]), (north, [0.0, 1.0])], &[spec(0, [50.0, 20.0], 1, north, &[])]);
+        assert_eq!(prefab_approach_lanes(&far, 0, 1, &placed_in_place(&far)), None);
+        // A span with no prefab in an empty game is none, and a span past the route is none.
+        let junction = Junctions::new(GameFiles::new(Vec::new()), "europe").unwrap();
+        let nodes = [RouteNode { uid: 1, position: south }, RouteNode { uid: 2, position: north }];
+        assert_eq!(junction.approach_lanes(&nodes, 0), None);
+        assert_eq!(junction.approach_lanes(&nodes, 1), None);
     }
 }

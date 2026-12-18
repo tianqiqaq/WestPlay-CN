@@ -9,6 +9,7 @@ import {
   type JobInfo,
   IS_DEMO,
   type KeybindAction,
+  type LaneInfo,
   isInHost,
   postToHost,
   subscribeHostMessages,
@@ -434,6 +435,9 @@ export interface LiveState {
   routeNext: number
   /** The player's stops along the route: their map nodes' indices in it, ascending. */
   routeStops: readonly number[]
+  /** The lanes of the road into the next junction, left to right as the driver sees them (`[]`: none); the
+   * host clears them with the route. */
+  lanes: readonly LaneInfo[]
   /** The routes offered for the `routes` request `id` that the host has read so far, drawn as the game's route is, by
    * their place among them. */
   offeredLines: { id: number; lines: (Point[] | undefined)[] } | null
@@ -482,6 +486,7 @@ export const useLive = create<LiveState>()(() => ({
   route: null,
   routeNext: 0,
   routeStops: [],
+  lanes: [],
   offeredLines: null,
   weather: null,
   gameShown: true,
@@ -617,10 +622,14 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
                 },
           routeNext: 0,
           routeStops: [],
+          lanes: [],
         })
         break
       case 'routeStops':
         if (useLive.getState().route?.id === message.id) useLive.setState({ routeStops: message.stops })
+        break
+      case 'lanes':
+        useLive.setState({ lanes: message.lanes })
         break
       case 'routePaths': {
         const route = useLive.getState().route
@@ -710,7 +719,7 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
         // The game closed: the screen goes off as with the truck's electrics (the kept apps go with it), and
         // the next game's first telemetry powers it on afresh.
         if (!message.running) {
-          useLive.setState({ telemetry: null })
+          useLive.setState({ telemetry: null, lanes: [] })
           useCabin.getState().powerEvent({ type: 'electrics', on: false, at: now() })
         }
         break

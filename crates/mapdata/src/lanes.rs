@@ -95,7 +95,7 @@ pub fn lanes_driven(prefab: &Prefab, at: usize, other: usize, entering: bool) ->
 }
 
 /// Every curve reachable from `first` (themselves included), following where curves lead.
-fn reachable(prefab: &Prefab, first: &[usize]) -> Vec<usize> {
+pub(crate) fn reachable(prefab: &Prefab, first: &[usize]) -> Vec<usize> {
     let mut seen = vec![false; prefab.curves.len()];
     let mut stack: Vec<usize> = first.iter().copied().filter(|&curve| curve < seen.len()).collect();
     let mut found = Vec::new();
