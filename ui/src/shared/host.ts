@@ -110,8 +110,9 @@ export type LaneDir =
   | 'merge-right'
 
 /**
- * A lane of the road into the next junction (crates/mapdata: the game's lanes, the route through them). A road
- * with no lane marks, or no junction near, sends none at all (an empty `lanes` message).
+ * A lane of the road into a junction (crates/mapdata: the game's lanes, the route through them). The host sends
+ * the lanes of the next junction on the route, straight-through ones included; a road with no lane marks sends
+ * an empty `lanes` message.
  */
 export interface LaneInfo {
   /** Where the lane goes, in order left to right as the driver sees them; a lane can have more than one way
@@ -239,9 +240,10 @@ export type HostMessage =
   /** The player's stops along the route `id`: their map nodes' indices in it, ascending (not WestPlay's own
    * waypoints, nor the destination). */
   | { type: 'routeStops'; id: number | null; stops: number[] }
-  /** The lanes of the road into the next junction, left to right as the driver sees them; none (empty) where
-   * the road has no lane marks or there's no junction near. */
-  | { type: 'lanes'; lanes: LaneInfo[] }
+  /** The lanes of the road into the next junction on the route (a straight-through junction too), left to right
+   * as the driver sees them; none (empty) where the road has no lane marks. `node` is the route node the lane
+   * data's junction span starts at, the same node as the maneuvers in `routePaths` (`null` when cleared). */
+  | { type: 'lanes'; node: number | null; lanes: LaneInfo[] }
   /** The game's menu gone while it's still paused: its still picture before the truck moves on. */
   | { type: 'menuGone'; gone: boolean }
   /** A keybind of the player's (the companion's Controls), pressed in the game. */

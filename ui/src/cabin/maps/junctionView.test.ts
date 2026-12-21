@@ -10,6 +10,7 @@ import {
   JUNCTION_MAX_M,
   JUNCTION_PAST_M,
   junctionAhead,
+  junctionLanes,
   junctionPickOf,
   junctionRealDistance,
   junctionViewOf,
@@ -431,5 +432,26 @@ describe('lanesData', () => {
     const [lng, lat] = data.features[1].geometry.coordinates
     expect(lng).toBeCloseTo(0, 6)
     expect(lat).toBeCloseTo(-30 / 111319.49079327357, 6)
+  })
+})
+
+describe('junctionLanes', () => {
+  const lane: LaneInfo = {
+    dirs: ['straight'],
+    usable: true,
+    chosen: true,
+    trucks: true,
+    at: [0, 0],
+    dir: [0, -1],
+  }
+  it('draws the lanes only on the approach to the junction they belong to', () => {
+    expect(junctionLanes([lane], false, true, 4, 4)).toBeNull()
+    expect(junctionLanes([lane], true, false, 4, 4)).toBeNull()
+    // The card shows a farther turn (the tail of a straight-through junction's lanes in force): none.
+    expect(junctionLanes([lane], true, true, 9, 4)).toBeNull()
+    expect(junctionLanes([lane], true, true, null, 4)).toBeNull()
+    expect(junctionLanes([lane], true, true, 4, null)).toBeNull()
+    expect(junctionLanes([], true, true, 4, 4)).toBeNull()
+    expect(junctionLanes([lane], true, true, 4, 4)).toEqual([lane])
   })
 })

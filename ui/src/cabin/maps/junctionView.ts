@@ -554,6 +554,22 @@ export function showTruck(truck: { x: number; z: number; heading: number } | nul
 }
 
 /**
+ * Whether the junction map draws the host's lanes: the card's turn must be the lane data's own junction
+ * (`maneuverNode === lanesNode`), and the truck must still be on the way in (`following`). The host sends the
+ * lanes of the route's next junction — a straight-through one included — so a farther turn's card must not
+ * draw a nearer junction's lanes.
+ */
+export function junctionLanes(
+  lanes: readonly LaneInfo[],
+  show: boolean,
+  following: boolean,
+  maneuverNode: number | null,
+  lanesNode: number | null,
+): readonly LaneInfo[] | null {
+  return show && following && maneuverNode !== null && maneuverNode === lanesNode && lanes.length > 0 ? lanes : null
+}
+
+/**
  * The lanes of the road into the junction, drawn as one arrow per lane on it (left to right as the driver sees
  * them): the route's own lane yellow, usable lanes white, the rest dimmed. `null` or none: none shown.
  */

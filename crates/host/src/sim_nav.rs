@@ -200,21 +200,16 @@ impl Drive {
         (0..self.uids.len()).map(|i| junctions::RouteNode { uid: self.uids[i], position: self.positions[i] }).collect()
     }
 
-    /// The span of the next junction the truck has yet to turn at: the first of the game's ways through the
-    /// junctions that has a turn (`Ways::junctions[].maneuver`) and starts at the node ahead less one or
-    /// after (as the page's guidance picks the next turn). `None` without the ways, no turn ahead, or at the
-    /// destination (there are no lanes to show then).
+    /// The span of the next junction on the route: the first of the game's ways through the junctions that
+    /// starts at the node ahead or after (the junction at the node ahead less one is the one being crossed),
+    /// whether the route turns there or goes straight through. `None` without the ways, no junction ahead, or
+    /// at the destination (there are no lanes to show then).
     pub fn next_junction(&self) -> Option<usize> {
         if self.arrived {
             return None;
         }
         let ways = self.ways.as_ref()?;
-        let from = self.next.saturating_sub(1);
-        ways.junctions
-            .iter()
-            .filter(|junction| junction.maneuver.is_some() && junction.span >= from)
-            .map(|junction| junction.span)
-            .min()
+        ways.junctions.iter().filter(|junction| junction.span >= self.next).map(|junction| junction.span).min()
     }
 
     /// Where the truck is on the line, and the way it faces there.
@@ -315,7 +310,7 @@ fn unit(v: [f32; 2]) -> [f32; 2] {
 
 /// The ways through a simulated route's junctions, and the lanes entering a route's next junction (`route.rs`'s
 /// `RouteWays` reads the game's files: they take a moment to open, and are kept open between routes of one map).
-/// Only the newest request of each kind is carried out (the page may follow another route, or pass the turn,
+/// Only the newest request of each kind is carried out (the page may follow another route, or pass the junction,
 /// before this one is read).
 pub struct WaysWatch {
     asks: Sender<Ask>,
@@ -537,29 +532,37 @@ mod tests {
     }
 
     #[test]
-    fn the_next_turn_is_the_first_maneuver_at_or_after_the_node_ahead_less_one() {
-        // Nodes 10, 11, 12: turns at spans 0 and 1 (the second half of the way, 100 m to 200 m).
+    fn the_next_junction_is_the_first_one_ahead_turn_or_not() {
+        // Nodes 10..13: a turn at span 0, a straight-through junction (no maneuver) at 1, a turn at 2.
         let mut drive =
-            Drive::new(vec![10, 11, 12], vec![[0.0, 0.0], [100.0, 0.0], [200.0, 0.0]], 19.0).expect("a drive");
+            Drive::new(vec![10, 11, 12, 13], vec![[0.0, 0.0], [100.0, 0.0], [200.0, 0.0], [300.0, 0.0]], 19.0)
+                .expect("a drive");
         // Without the game's ways there is nothing to read the lanes from.
         assert_eq!(drive.next_junction(), None);
+        let straight =
+            junctions::Junction { span: 1, path: vec![[100.0, 0.0], [150.0, 0.0], [200.0, 0.0]], maneuver: None };
         let mut turn = left_at_zero();
-        turn.span = 1;
+        turn.span = 2;
         drive.set_ways(Ways {
-            junctions: vec![left_at_zero(), turn],
+            junctions: vec![left_at_zero(), straight, turn],
             shifts: Vec::new(),
-            forward: vec![[1.0, 0.0]; 3],
+            forward: vec![[1.0, 0.0]; 4],
         });
-        // At the start (node 1 ahead, threshold 0): the turn at span 0.
+        // At the start (node 1 ahead): the junction at span 0 starts at the route's first node the truck stands
+        // at; the next ahead is the straight-through one at 1 (it has no turn, and it counts).
         assert_eq!(drive.next(), 1);
-        assert_eq!(drive.next_junction(), Some(0));
+        assert_eq!(drive.next_junction(), Some(1));
         // The nodes for the lanes: uid and place, in route order.
         let nodes = drive.route_nodes();
-        assert_eq!(nodes.len(), 3);
+        assert_eq!(nodes.len(), 4);
         assert_eq!((nodes[1].uid, nodes[1].position), (11, [100.0, 0.0]));
-        // Past the junction (node 2 ahead, threshold 1): the next turn, at span 1.
+        // 7 s on (node 2 ahead): junction 1 is the one being crossed (span = next - 1), the next is 2.
         drive.advance_by(7.0);
         assert_eq!(drive.next(), 2);
-        assert_eq!(drive.next_junction(), Some(1));
+        assert_eq!(drive.next_junction(), Some(2));
+        // 7 s more (node 3 ahead): junction 2 is being crossed, none is ahead.
+        drive.advance_by(7.0);
+        assert_eq!(drive.next(), 3);
+        assert_eq!(drive.next_junction(), None);
     }
 }

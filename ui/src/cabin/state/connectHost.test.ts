@@ -303,7 +303,7 @@ describe('connectHost', () => {
     disconnect()
   })
 
-  it('keeps the lanes of the road into the next junction, and forgets them with the route or the game', async () => {
+  it('keeps the lanes of the road into the next junction and their node, and forgets them with the route or the game', async () => {
     const webview = fakeWebView()
     vi.stubGlobal('window', { chrome: { webview: webview.bridge } })
     const { connectHost, useLive } = await import('./store')
@@ -317,22 +317,32 @@ describe('connectHost', () => {
       dir: [0, -1],
     }
     expect(useLive.getState().lanes).toEqual([])
-    webview.send({ type: 'lanes', lanes: [lane] })
+    expect(useLive.getState().lanesNode).toBeNull()
+    webview.send({ type: 'lanes', node: 4, lanes: [lane] })
     expect(useLive.getState().lanes).toEqual([lane])
-    // An empty message (the road has no lane marks): none.
-    webview.send({ type: 'lanes', lanes: [] })
+    expect(useLive.getState().lanesNode).toBe(4)
+    // An empty message (the road has no lane marks): none, but the junction they belong to is still told.
+    webview.send({ type: 'lanes', node: 4, lanes: [] })
     expect(useLive.getState().lanes).toEqual([])
+    expect(useLive.getState().lanesNode).toBe(4)
+    // Cleared (none, no junction).
+    webview.send({ type: 'lanes', node: null, lanes: [] })
+    expect(useLive.getState().lanes).toEqual([])
+    expect(useLive.getState().lanesNode).toBeNull()
     // A new route (or the route gone) forgets the lanes of the old one; the host sends the new ones after.
-    webview.send({ type: 'lanes', lanes: [lane] })
+    webview.send({ type: 'lanes', node: 4, lanes: [lane] })
     webview.send({ type: 'route', id: 7, nodes: [[0, 0, 0, -1, 500, 0]] })
     expect(useLive.getState().lanes).toEqual([])
-    webview.send({ type: 'lanes', lanes: [lane] })
+    expect(useLive.getState().lanesNode).toBeNull()
+    webview.send({ type: 'lanes', node: 4, lanes: [lane] })
     webview.send({ type: 'route', id: null, nodes: null })
     expect(useLive.getState().lanes).toEqual([])
+    expect(useLive.getState().lanesNode).toBeNull()
     // The game closed: none either.
-    webview.send({ type: 'lanes', lanes: [lane] })
+    webview.send({ type: 'lanes', node: 4, lanes: [lane] })
     webview.send({ type: 'game', running: false })
     expect(useLive.getState().lanes).toEqual([])
+    expect(useLive.getState().lanesNode).toBeNull()
     disconnect()
   })
 })

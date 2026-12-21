@@ -627,11 +627,19 @@ export function lanePassable(lane: Pick<LaneInfo, 'usable' | 'trucks'>): boolean
 }
 
 /**
- * Whether the lane guide shows: near a turn its lanes (a single one too); on the road the next turn's lanes while
- * there's more than one — the lanes stay up on a multi-lane road.
+ * Whether the lane guide shows. The host sends the lanes of the route's next junction — a straight-through one
+ * too — so a multi-lane road's lanes stay up all the time, whatever turn comes next. A single lane is only for
+ * this junction's own turn approach: the junction card's turn (`maneuver`) must be the lane data's junction
+ * (`lanesNode`) and `following` (close ahead, not yet past). A far turn's single lane is not shown while a
+ * straight-through junction's lane is the data in force.
  */
-export function laneGuideShown(following: boolean, lanes: readonly LaneInfo[]): boolean {
-  return lanes.length > 0 && (following || lanes.length > 1)
+export function laneGuideShown(
+  lanes: readonly LaneInfo[],
+  following: boolean,
+  maneuver: { node: number } | null,
+  lanesNode: number | null,
+): boolean {
+  return lanes.length > 0 && (lanes.length > 1 || (following && maneuver?.node === lanesNode))
 }
 
 /** How a lane is drawn: the route's own lane brightest (when it can be taken at all), a usable one lit,

@@ -381,18 +381,19 @@ pub fn nav_end() -> Option<u64> {
     lock().nav.as_ref().and_then(|nav| nav.drive.end())
 }
 
-/// The simulated route's next turn, whose lanes the host reads: the route's number and the span of the next
-/// junction the truck has yet to turn at (its first turn from the node ahead less one, as the page's guidance
-/// picks it). `None` without a followed route, its ways, or a turn ahead. Cheap: read every turn of the host.
+/// The simulated route's next junction, whose lanes the host reads: the route's number and the span of the first
+/// junction ahead of the truck (at or after the node ahead, turn or straight through). `None` without a followed
+/// route, its ways, or a junction ahead. Cheap: read every turn of the host.
 pub fn nav_lane_target() -> Option<(u32, usize)> {
     let inner = lock();
     let nav = inner.nav.as_ref()?;
     Some((nav.id, nav.drive.next_junction()?))
 }
 
-/// The lanes needed now for the simulated route: the route's number, the span of the next junction the truck has
-/// yet to turn at, and the route's map nodes (uid and place), for the host to read the lanes entering that
-/// junction from the game's files. `None` without a followed route, its ways, or a turn ahead.
+/// The lanes needed now for the simulated route: the route's number, the span of the next junction on the route
+/// (the first ahead, turn or straight through), and the route's map nodes (uid and place), for the host to read
+/// the lanes entering that junction from the game's files. `None` without a followed route, its ways, or a
+/// junction ahead.
 pub fn nav_lanes() -> Option<(u32, usize, Vec<westplay_mapdata::junctions::RouteNode>)> {
     let inner = lock();
     let nav = inner.nav.as_ref()?;

@@ -385,12 +385,19 @@ describe('laneGuideShown', () => {
     at: [0, 0],
     dir: [0, -1],
   }
-  it('shows the lanes on a multi-lane road, and a single lane only on the turn approach', () => {
-    expect(laneGuideShown(false, [])).toBe(false)
-    expect(laneGuideShown(true, [])).toBe(false)
-    expect(laneGuideShown(false, [lane])).toBe(false)
-    expect(laneGuideShown(true, [lane])).toBe(true)
-    expect(laneGuideShown(false, [lane, lane])).toBe(true)
-    expect(laneGuideShown(true, [lane, lane])).toBe(true)
+  it("shows the route's next junction's lanes: always several, a single lane only on its own turn approach", () => {
+    expect(laneGuideShown([], false, null, null)).toBe(false)
+    expect(laneGuideShown([], true, { node: 4 }, 4)).toBe(false)
+    // Several lanes: the next junction's lanes, up while it's far ahead and through straight-through junctions.
+    expect(laneGuideShown([lane, lane], false, null, 4)).toBe(true)
+    expect(laneGuideShown([lane, lane], false, { node: 9 }, 4)).toBe(true)
+    expect(laneGuideShown([lane, lane], true, { node: 4 }, 4)).toBe(true)
+    // One lane: only on the approach to its own junction, not a far turn's nor another junction's lane data.
+    expect(laneGuideShown([lane], true, { node: 4 }, 4)).toBe(true)
+    expect(laneGuideShown([lane], true, { node: 9 }, 4)).toBe(false)
+    expect(laneGuideShown([lane], true, { node: 4 }, null)).toBe(false)
+    expect(laneGuideShown([lane], true, null, 4)).toBe(false)
+    expect(laneGuideShown([lane], false, { node: 4 }, 4)).toBe(false)
+    expect(laneGuideShown([lane], false, null, null)).toBe(false)
   })
 })

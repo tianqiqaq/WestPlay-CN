@@ -435,9 +435,12 @@ export interface LiveState {
   routeNext: number
   /** The player's stops along the route: their map nodes' indices in it, ascending. */
   routeStops: readonly number[]
-  /** The lanes of the road into the next junction, left to right as the driver sees them (`[]`: none); the
-   * host clears them with the route. */
+  /** The lanes of the road into the next junction on the route, left to right as the driver sees them (`[]`:
+   * none); the host clears them with the route. */
   lanes: readonly LaneInfo[]
+  /** The route node the lanes' junction span starts at (the maneuvers' own node; `null`: none): the next
+   * junction on the route, which may be a straight-through one with no turn. */
+  lanesNode: number | null
   /** The routes offered for the `routes` request `id` that the host has read so far, drawn as the game's route is, by
    * their place among them. */
   offeredLines: { id: number; lines: (Point[] | undefined)[] } | null
@@ -487,6 +490,7 @@ export const useLive = create<LiveState>()(() => ({
   routeNext: 0,
   routeStops: [],
   lanes: [],
+  lanesNode: null,
   offeredLines: null,
   weather: null,
   gameShown: true,
@@ -623,13 +627,14 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
           routeNext: 0,
           routeStops: [],
           lanes: [],
+          lanesNode: null,
         })
         break
       case 'routeStops':
         if (useLive.getState().route?.id === message.id) useLive.setState({ routeStops: message.stops })
         break
       case 'lanes':
-        useLive.setState({ lanes: message.lanes })
+        useLive.setState({ lanes: message.lanes, lanesNode: message.node ?? null })
         break
       case 'routePaths': {
         const route = useLive.getState().route
@@ -719,7 +724,7 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
         // The game closed: the screen goes off as with the truck's electrics (the kept apps go with it), and
         // the next game's first telemetry powers it on afresh.
         if (!message.running) {
-          useLive.setState({ telemetry: null, lanes: [] })
+          useLive.setState({ telemetry: null, lanes: [], lanesNode: null })
           useCabin.getState().powerEvent({ type: 'electrics', on: false, at: now() })
         }
         break
