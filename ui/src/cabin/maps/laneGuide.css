@@ -12,10 +12,9 @@
 }
 
 /* In the Maps app: a card of its own at the top of the map, centred, its lanes a size larger than the
-   Dashboard's; it hugs them (a margin short of the sides, never the whole map's width), blue glass as the banner. */
+   Dashboard's; it hugs them (a margin short of the sides, never the whole map's width), the search and zoom
+   buttons' glass, not the guidance's blue (the owner 2026-12-21: a plain glass background). */
 .lane-guide-banner {
-  --glass: rgb(10 112 235 / 0.78);
-  --lg-rim-shade: 0;
   color: #fff;
   position: absolute;
   top: 18px;

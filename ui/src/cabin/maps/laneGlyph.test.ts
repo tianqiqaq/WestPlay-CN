@@ -12,6 +12,7 @@ import {
   laneBearing,
   laneFeatureProps,
   laneGlyphBox,
+  laneGuideShown,
   laneGlyphUnitPx,
   laneGlyphWidthPx,
   laneIconKey,
@@ -372,5 +373,24 @@ describe('laneFeatureProps', () => {
       dir: [0, -1],
     }
     expect(laneFeatureProps(lane)).toEqual({ key: 'straight+right', bearing: 0, tier: 'usable' })
+  })
+})
+
+describe('laneGuideShown', () => {
+  const lane: LaneInfo = {
+    dirs: ['straight'],
+    usable: true,
+    chosen: false,
+    trucks: true,
+    at: [0, 0],
+    dir: [0, -1],
+  }
+  it('shows the lanes on a multi-lane road, and a single lane only on the turn approach', () => {
+    expect(laneGuideShown(false, [])).toBe(false)
+    expect(laneGuideShown(true, [])).toBe(false)
+    expect(laneGuideShown(false, [lane])).toBe(false)
+    expect(laneGuideShown(true, [lane])).toBe(true)
+    expect(laneGuideShown(false, [lane, lane])).toBe(true)
+    expect(laneGuideShown(true, [lane, lane])).toBe(true)
   })
 })

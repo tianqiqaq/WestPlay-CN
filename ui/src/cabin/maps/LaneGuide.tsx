@@ -1,7 +1,7 @@
 import type { LaneDir } from '../../shared/host'
 import { junctionCardOf } from '../dashboard/junctionCard'
 import { useLive } from '../state/store'
-import { LANE_BAR_STROKE_WIDTH, laneArrowPaths, laneIconKey, lanePassable } from './laneGlyph'
+import { LANE_BAR_STROKE_WIDTH, laneArrowPaths, laneGuideShown, laneIconKey, lanePassable } from './laneGlyph'
 import './laneGuide.css'
 
 /**
@@ -9,9 +9,11 @@ import './laneGuide.css'
  * arrows (one for every way it goes). What Gaode shows over the road: the lanes the route can take lit, the ones
  * it can't dimmed, the lane the route actually takes brightest.
  *
- * It shows with the junction view's approach (`junctionCardOf().following`: a turn close ahead, not yet past):
- * nothing while there's no turn near, no lanes, or the truck is coming out of the turn just passed. The GPS's
- * scaled distances are no measure of "close" (junctionView.ts explains), so the same junction state decides.
+ * It shows with the junction view's approach (`junctionCardOf().following`: a turn close ahead, not yet past), lanes
+ * or no; on the road it stays up with the next turn's lanes while there's more than one ("the lanes are always
+ * there on a multi-lane road", the owner 2026-12-21) — a single lane's bar is only for the approach. Nothing with no
+ * lanes or while the truck is coming out of the turn just passed. The GPS's scaled distances are no measure of
+ * "close" (junctionView.ts explains), so the same junction state decides.
  *
  * Two dialects: a glass card of its own at the top centre of the Maps app's map (MapView.tsx), and inside the
  * Dashboard's turn-by-turn widget (GuidanceCard.tsx), where the guidance card's blue glass is the background.
@@ -19,7 +21,7 @@ import './laneGuide.css'
 export function LaneGuide({ variant }: { variant: 'banner' | 'widget' }) {
   const following = useLive((state) => junctionCardOf(state).following)
   const lanes = useLive((state) => state.lanes)
-  if (!following || lanes.length === 0) return null
+  if (!laneGuideShown(following, lanes)) return null
   return (
     <div
       className={`lane-guide lane-guide-${variant}${variant === 'banner' ? ' glass' : ''}`}

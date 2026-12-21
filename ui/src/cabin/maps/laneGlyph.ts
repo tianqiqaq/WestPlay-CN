@@ -626,6 +626,14 @@ export function lanePassable(lane: Pick<LaneInfo, 'usable' | 'trucks'>): boolean
   return lane.usable && lane.trucks
 }
 
+/**
+ * Whether the lane guide shows: near a turn its lanes (a single one too); on the road the next turn's lanes while
+ * there's more than one — the lanes stay up on a multi-lane road.
+ */
+export function laneGuideShown(following: boolean, lanes: readonly LaneInfo[]): boolean {
+  return lanes.length > 0 && (following || lanes.length > 1)
+}
+
 /** How a lane is drawn: the route's own lane brightest (when it can be taken at all), a usable one lit,
  * anything else dimmed. */
 export type LaneTier = 'chosen' | 'usable' | 'blocked'
