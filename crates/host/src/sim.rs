@@ -6,8 +6,9 @@
 //! the garage of the player's headquarters when the save names one and the map has that garage, else a
 //! random service station, else a filling station. Its place in the map is converted to the game's ground
 //! plane (metres: x east, z south) and the simulated truck stands there. Everything else the page sees —
-//! `game`, `gameShown`, `screen` (the `generic` layout), the map, `truck` — is the host's loop in `lib.rs`,
-//! which asks this module what to send while `active()`.
+//! `game`, `gameShown`, `screen` (the screen layout the run asked for: `generic` unless it named a truck's,
+//! like `scania-2025` or `scania-2025-advanced`), the map, `truck` — is the host's loop in `lib.rs`, which asks
+//! this module what to send while `active()`.
 //!
 //! On the cab's `follow` the run also drives the route the page picked (`sim_nav.rs`), along the planner's
 //! line at a steady speed, and feeds the page the game's navigation telemetry and route messages; `end`
@@ -70,6 +71,9 @@ pub struct SimState {
     pub active: bool,
     /// The folder of the map simulated, while it runs.
     pub map: Option<String>,
+    /// The screen layout the run draws on, by its id in [`screen_layouts`] (`generic`, `scania-2025`,
+    /// `scania-2025-advanced`…), while it runs; `None` when it isn't.
+    pub layout: Option<String>,
     pub source: Option<Source>,
     /// Where the run started, as the page and the companion name it: the place's own name, its city, or
     /// what kind of place it is.
@@ -94,6 +98,8 @@ pub struct SimMap {
 /// A start the companion asked for, not carried out yet.
 struct Pending {
     map: String,
+    /// The screen layout's id the run is asked to draw on (an id in [`screen_layouts`], like `generic`).
+    layout: String,
     since: Instant,
 }
 
@@ -127,9 +133,9 @@ struct Inner {
     active: bool,
     map: String,
     built: Option<u64>,
-    /// The layout the run draws on: the generic screen layout (`screen_layouts()[0]`, as index + 1), or 0
-    /// when not running.
-    layout: u32,
+    /// The layout the run draws on: its id in [`screen_layouts`] (`generic`, `scania-2025`…), or `None` when
+    /// not running.
+    layout_id: Option<String>,
     place: Option<Place>,
     source: Option<Source>,
     error: Option<String>,
@@ -150,7 +156,7 @@ impl Default for Inner {
             active: false,
             map: String::new(),
             built: None,
-            layout: 0,
+            layout_id: None,
             place: None,
             source: None,
             error: None,
@@ -169,17 +175,21 @@ fn lock() -> std::sync::MutexGuard<'static, Inner> {
     INNER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn new_pending(map: &str) -> Pending {
-    Pending { map: map.to_owned(), since: Instant::now() }
+fn new_pending(map: &str, layout: &str) -> Pending {
+    // The generic screen when none is named (`""`): the stock layout, under every truck without its own.
+    let layout = if layout.is_empty() { GENERIC } else { layout };
+    Pending { map: map.to_owned(), layout: layout.to_owned(), since: Instant::now() }
 }
 
 /// Asks the host to start a simulated run on the map in `map` (a folder in WestPlay's `maps`, its
-/// `map.json` built): the host's loop carries it out (`turn`), replacing any request not carried out yet
-/// and any run going.
-pub fn request_start(map: &str) {
+/// `map.json` built), drawing the page on the screen layout `layout` (an id in [`screen_layouts`], like
+/// `generic`, `scania-2025` or `scania-2025-advanced`; `generic` when empty): the host's loop carries it out
+/// (`turn`), replacing any request not carried out yet and any run going. An unknown layout fails the start
+/// (`SimState::error`), as an unbuilt map does.
+pub fn request_start(map: &str, layout: &str) {
     let mut inner = lock();
     inner.error = None;
-    inner.pending = Some(new_pending(map));
+    inner.pending = Some(new_pending(map, layout));
 }
 
 /// Stops the simulated run. The host's loop sees `active()` false on its next turn and tells the page the
@@ -192,7 +202,7 @@ pub fn stop() {
     inner.active = false;
     inner.map.clear();
     inner.built = None;
-    inner.layout = 0;
+    inner.layout_id = None;
     inner.place = None;
     inner.source = None;
     inner.error = None;
@@ -209,6 +219,7 @@ pub fn state() -> SimState {
     SimState {
         active: inner.active,
         map: inner.active.then(|| inner.map.clone()),
+        layout: inner.active.then(|| inner.layout_id.clone()).flatten(),
         source: inner.active.then_some(inner.source).flatten(),
         place: inner.active.then(|| inner.place.as_ref().map(place_name)).flatten(),
         error: inner.error.clone(),
@@ -231,10 +242,10 @@ pub fn built() -> Option<u64> {
     lock().built
 }
 
-/// The layout the simulated run draws on: the generic screen's (`screen_layouts()[0]`), as `screen_layout`
-/// numbers them (index + 1); 0 when not running.
+/// The screen layout the simulated run draws on, as `screen_layout` numbers the game's layouts (its index in
+/// [`screen_layouts`] plus one: `generic` is 1); 0 when not running.
 pub fn layout() -> u32 {
-    lock().layout
+    lock().layout_id.as_deref().and_then(layout_number).unwrap_or(0)
 }
 
 /// The telemetry the simulated truck has now: while a route is followed, where it has driven to (moved on by
@@ -296,15 +307,21 @@ pub fn turn(maps_dir: &Path, headquarters: Option<&str>, player_known: bool) -> 
     let mut inner = lock();
     let waiting = inner.pending.as_ref().is_some_and(|pending| !player_known && pending.since.elapsed() < PLAYER_WAIT);
     if !waiting && let Some(pending) = inner.pending.take() {
-        match resolve(&pending.map, maps_dir, headquarters) {
+        // The layout is checked first: an unknown one fails the start as an unbuilt map does.
+        let found = match layout_number(&pending.layout) {
+            Some(_) => resolve(&pending.map, maps_dir, headquarters),
+            None => Err(format!("unknown simulated screen layout: {}", pending.layout)),
+        };
+        match found {
             Ok((built, place, source)) => {
                 log!(
-                    "simulation: a game on {} (built {}), starting at {} ({}), {}",
+                    "simulation: a game on {} (built {}), starting at {} ({}), {} on the {} screen",
                     pending.map,
                     built.map_or_else(|| "?".to_owned(), |built| built.to_string()),
                     place_name(&place),
                     kind_name(&place),
-                    source_name(source)
+                    source_name(source),
+                    pending.layout
                 );
                 // A new run starts fresh: no route followed, the truck at the new start place.
                 inner.clear_route();
@@ -312,7 +329,7 @@ pub fn turn(maps_dir: &Path, headquarters: Option<&str>, player_known: bool) -> 
                 inner.active = true;
                 inner.map = pending.map;
                 inner.built = built;
-                inner.layout = generic_layout();
+                inner.layout_id = Some(pending.layout);
                 inner.place = Some(place);
                 inner.source = Some(source);
                 inner.error = None;
@@ -323,7 +340,7 @@ pub fn turn(maps_dir: &Path, headquarters: Option<&str>, player_known: bool) -> 
                 inner.active = false;
                 inner.map.clear();
                 inner.built = None;
-                inner.layout = 0;
+                inner.layout_id = None;
                 inner.place = None;
                 inner.source = None;
                 inner.error = Some(error);
@@ -604,11 +621,13 @@ fn world(at: [f64; 2]) -> [f64; 2] {
     [at[0] * METRES_PER_DEGREE, -at[1] * METRES_PER_DEGREE]
 }
 
-/// The `generic` screen layout's number (its index in `screen_layouts` plus one, as `screen_layout` counts
-/// them); 1 when `generic` is first, as it is.
-fn generic_layout() -> u32 {
-    let index = screen_layouts().iter().position(|layout| layout.id == "generic").unwrap_or(0);
-    index as u32 + 1
+/// The generic screen layout's id: the stock one, and the one a run asks for when it names none.
+const GENERIC: &str = "generic";
+
+/// The screen layout `id`'s number, as `screen_layout` counts the game's layouts (its index in
+/// [`screen_layouts`] plus one); `None` when no layout has that id.
+fn layout_number(id: &str) -> Option<u32> {
+    screen_layouts().iter().position(|layout| layout.id == id).map(|index| index as u32 + 1)
 }
 
 /// How a place is named for the companion: its localized name, its own name, its city, or its kind.
@@ -737,6 +756,73 @@ mod tests {
             None => serde_json::json!({ "tiles": "tiles-1", "places": null }),
         };
         std::fs::write(dir.join("map.json"), manifest.to_string()).expect("write manifest");
+    }
+
+    #[test]
+    fn layouts_are_numbered_as_screen_layout_counts_them() {
+        // The stock layout is first (number 1); the trucks' own layouts after it, by their ids.
+        assert_eq!(screen_layouts().first().map(|layout| layout.id), Some("generic"));
+        assert_eq!(layout_number("generic"), Some(1));
+        let scania = screen_layouts().iter().position(|layout| layout.id == "scania-2025").expect("the Smart Dash");
+        assert_eq!(layout_number("scania-2025"), Some(scania as u32 + 1));
+        let advanced = screen_layouts()
+            .iter()
+            .position(|layout| layout.id == "scania-2025-advanced")
+            .expect("the Smart Dash Advanced");
+        assert_eq!(layout_number("scania-2025-advanced"), Some(advanced as u32 + 1));
+        assert_ne!(scania, advanced);
+        assert_eq!(layout_number("no-such-screen"), None);
+        assert_eq!(layout_number(""), None);
+        // No run: no layout.
+        assert_eq!(layout(), 0);
+    }
+
+    #[test]
+    fn a_run_draws_on_the_screen_layout_it_asked_for() {
+        let temp = Temp::new("layout");
+        let maps = temp.0.join("maps");
+        let places = [place("service", Some("Berlin"), Some("berlin"), [0.1, 0.2])];
+        write_map(&maps, "europe-0000000000000005", Some(&places));
+
+        // The Smart Dash (10.1"): the run draws on it, and says so in its state.
+        request_start("europe-0000000000000005", "scania-2025");
+        assert!(turn(&maps, None, true));
+        let started = state();
+        assert!(started.active);
+        assert_eq!(started.map.as_deref(), Some("europe-0000000000000005"));
+        assert_eq!(started.layout.as_deref(), Some("scania-2025"));
+        assert_eq!(layout(), layout_number("scania-2025").expect("a layout number"));
+        assert_eq!(started.error, None);
+
+        // Stopped: no layout, no state's layout.
+        stop();
+        assert_eq!(layout(), 0);
+        assert_eq!(state().layout, None);
+        assert!(!state().active);
+
+        // The Smart Dash Advanced (12.9") too.
+        request_start("europe-0000000000000005", "scania-2025-advanced");
+        assert!(turn(&maps, None, true));
+        assert_eq!(state().layout.as_deref(), Some("scania-2025-advanced"));
+        assert_eq!(layout(), layout_number("scania-2025-advanced").expect("a layout number"));
+        stop();
+
+        // No layout named (empty): the generic screen.
+        request_start("europe-0000000000000005", "");
+        assert!(turn(&maps, None, true));
+        assert_eq!(state().layout.as_deref(), Some("generic"));
+        assert_eq!(layout(), 1);
+        stop();
+
+        // An unknown layout: the start fails as an unbuilt map does, and nothing runs.
+        request_start("europe-0000000000000005", "no-such-screen");
+        assert!(!turn(&maps, None, true));
+        let failed = state();
+        assert!(!failed.active);
+        assert_eq!(failed.layout, None);
+        assert_eq!(layout(), 0);
+        assert_eq!(failed.error.as_deref(), Some("unknown simulated screen layout: no-such-screen"));
+        assert_eq!(failed.map, None);
     }
 
     #[test]

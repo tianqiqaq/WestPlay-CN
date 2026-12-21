@@ -24,27 +24,30 @@ export interface SimState {
   /** Where it started, as the host names it. */
   place: string | null
   error: string | null
-  /** The host's frame scale now (1 = the real cab's 1280×720; 1.5 and 2 are simulation only). */
-  scale: number
+  /** The cabin layout it draws on (`generic`, `scania-2025`, `scania-2025-advanced`), while it runs. */
+  layout?: string | null
 }
 
-/** The frame sizes a simulated cab can run at: the real cab's, and two higher ones for simulation only. */
-export interface SimResolution {
-  /** The host's frame scale (`Config.scale`). */
-  scale: number
-  width: number
-  height: number
+/** A cabin layout a simulated run can draw on: the screen the truck has. */
+export interface SimLayout {
+  /** Its id, as the host names it. */
+  id: string
+  /** The `setup.sim` word that labels it. */
+  word: 'cabinGeneric' | 'cabinSmartDash' | 'cabinSmartDashAdvanced'
 }
 
-export const SIM_RESOLUTIONS: readonly SimResolution[] = [
-  { scale: 1, width: 1280, height: 720 },
-  { scale: 1.5, width: 1920, height: 1080 },
-  { scale: 2, width: 2560, height: 1440 },
+export const SIM_LAYOUTS: readonly SimLayout[] = [
+  { id: 'generic', word: 'cabinGeneric' },
+  { id: 'scania-2025', word: 'cabinSmartDash' },
+  { id: 'scania-2025-advanced', word: 'cabinSmartDashAdvanced' },
 ]
 
-/** A resolution's label: the real cab's own words, or (the higher, simulation-only ones) its size. */
-export function simResolutionLabel(resolution: SimResolution, words: { resolutionReal: string }): string {
-  return resolution.scale === 1 ? words.resolutionReal : `${resolution.width}×${resolution.height}`
+/** A cabin layout's label, in the player's words. */
+export function simLayoutLabel(
+  layout: SimLayout,
+  words: { cabinGeneric: string; cabinSmartDash: string; cabinSmartDashAdvanced: string },
+): string {
+  return words[layout.word]
 }
 
 /** The maps the host has built that a simulated cab can use. */
@@ -57,10 +60,10 @@ export function simState(): Promise<SimState> {
   return call<SimState>('sim_state')
 }
 
-/** Starts the simulation on `map` (its folder) at `scale` (1, 1.5 or 2; the host restarts at it); rejects with
- * the host's reason when it can't start. */
-export function simStart(map: string, scale: number): Promise<SimState> {
-  return call<SimState>('sim_start', { map, scale })
+/** Starts the simulation on `map` (its folder) on the cabin `layout` (a `SIM_LAYOUTS` id); rejects with the
+ * host's reason when it can't start. */
+export function simStart(map: string, layout: string): Promise<SimState> {
+  return call<SimState>('sim_start', { map, layout })
 }
 
 /** Stops the simulation. */

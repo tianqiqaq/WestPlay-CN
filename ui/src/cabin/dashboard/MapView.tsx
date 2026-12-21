@@ -91,10 +91,10 @@ export function MapView({ interactive = false }: { interactive?: boolean }) {
           {interactive && (
             <div className="guidance-stack">
               <GuidanceCard variant="banner" />
-              <LaneGuide variant="banner" />
               <JunctionView variant="overlay" />
             </div>
           )}
+          {interactive && <LaneGuide variant="banner" />}
           {data && interactive && <MapControls />}
           {data && !interactive && <DashboardMapControls />}
           {data && interactive && <MapSearch />}

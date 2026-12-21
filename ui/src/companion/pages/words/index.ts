@@ -205,10 +205,12 @@ export interface CompanionWords {
       noMaps: string
       start: string
       stop: string
-      /** The simulated frame's resolution: the label, the real cab's (1280×720), and the higher ones' note. */
-      resolution: string
-      resolutionReal: string
-      resolutionHint: string
+      /** The cabin (truck screen) the simulated cab draws on: its label, the three choices, and the note. */
+      cabin: string
+      cabinGeneric: string
+      cabinSmartDash: string
+      cabinSmartDashAdvanced: string
+      cabinHint: string
       hint: string
       error: string
     }

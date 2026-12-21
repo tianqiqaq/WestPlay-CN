@@ -90,13 +90,7 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub fn start(
-        gpu: &Gpu,
-        visual: &Visual,
-        shared: Arc<SharedFrame>,
-        bridge: Arc<BridgeMapping>,
-        scale: f32,
-    ) -> Result<Self> {
+    pub fn start(gpu: &Gpu, visual: &Visual, shared: Arc<SharedFrame>, bridge: Arc<BridgeMapping>) -> Result<Self> {
         let item = GraphicsCaptureItem::CreateFromVisual(visual)?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &gpu.winrt_device,
@@ -155,7 +149,7 @@ impl Capture {
             drawn: Cell::new(None),
             cursor_at: Cell::new(Instant::now()),
             draw_failed: Cell::new(false),
-            under: UnderCursor::new(&gpu.device, under_side(scale)).ok(),
+            under: UnderCursor::new(&gpu.device).ok(),
             dimmer,
             light: Cell::new(1.0),
             drawn_light: Cell::new(1.0),
@@ -360,14 +354,8 @@ impl Capture {
     }
 }
 
-/// The side of the patch under the cursor read from the frame (its pixels) at scale 1: the frame's `scale` of
-/// them (the same page area whatever the frame's resolution).
+/// The side of the patch under the cursor read from the frame (its pixels).
 const UNDER_SIDE: u32 = 24;
-/// The side of that patch in a frame at `scale` (pixels).
-fn under_side(scale: f32) -> u32 {
-    let side = if scale.is_finite() { scale.clamp(1.0, 4.0) } else { 1.0 };
-    ((UNDER_SIDE as f32) * side).round().max(1.0) as u32
-}
 /// How often the patch under the cursor is read again.
 const UNDER_EVERY: Duration = Duration::from_millis(50);
 /// How light what's under the cursor is (0 to 1) for it to go dark, and to be light again: apart, so it doesn't
@@ -381,8 +369,6 @@ const LIGHT_OFF: f32 = 0.45;
 /// GPU (so the frames never wait on it), then copied anew where the cursor is then.
 struct UnderCursor {
     staging: ID3D11Texture2D,
-    /// The patch's side in the frame's pixels (`under_side`).
-    side: u32,
     /// The copy waiting to be read, and its size.
     waiting: Cell<Option<(u32, u32)>>,
     at: Cell<Option<Instant>>,
@@ -390,11 +376,10 @@ struct UnderCursor {
 }
 
 impl UnderCursor {
-    fn new(device: &ID3D11Device, side: u32) -> Result<Self> {
-        let side = side.max(1);
+    fn new(device: &ID3D11Device) -> Result<Self> {
         let desc = D3D11_TEXTURE2D_DESC {
-            Width: side,
-            Height: side,
+            Width: UNDER_SIDE,
+            Height: UNDER_SIDE,
             MipLevels: 1,
             ArraySize: 1,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -409,7 +394,6 @@ impl UnderCursor {
         unsafe { device.CreateTexture2D(&desc, None, Some(&mut staging))? };
         Ok(Self {
             staging: staging.ok_or_else(windows::core::Error::empty)?,
-            side,
             waiting: Cell::new(None),
             at: Cell::new(None),
             light: Cell::new(None),
@@ -461,11 +445,10 @@ impl UnderCursor {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: the frame is alive; the description is a local.
         unsafe { frame.GetDesc(&mut desc) };
-        let side = self.side;
-        let half = side as f32 / 2.0;
-        let left = (x - half).max(0.0).min(desc.Width.saturating_sub(side) as f32) as u32;
-        let top = (y - half).max(0.0).min(desc.Height.saturating_sub(side) as f32) as u32;
-        let (width, height) = (side.min(desc.Width), side.min(desc.Height));
+        let half = UNDER_SIDE as f32 / 2.0;
+        let left = (x - half).max(0.0).min(desc.Width.saturating_sub(UNDER_SIDE) as f32) as u32;
+        let top = (y - half).max(0.0).min(desc.Height.saturating_sub(UNDER_SIDE) as f32) as u32;
+        let (width, height) = (UNDER_SIDE.min(desc.Width), UNDER_SIDE.min(desc.Height));
         let region = D3D11_BOX { left, top, front: 0, right: left + width, bottom: top + height, back: 1 };
         // SAFETY: both textures are alive; the region lies within the frame and fits the readable texture, which isn't
         // mapped.
@@ -682,7 +665,7 @@ mod tests {
         // SAFETY: plain Direct3D calls on the test's own device; the description and pixels are locals.
         unsafe { gpu.device.CreateTexture2D(&desc, Some(&initial), Some(&mut frame)).unwrap() };
         let frame = frame.unwrap();
-        let under = UnderCursor::new(&gpu.device, UNDER_SIDE).unwrap();
+        let under = UnderCursor::new(&gpu.device).unwrap();
         // A turn every UNDER_EVERY, as the host's, for half a second at each place.
         let over = |x: f32| {
             for _ in 0..10 {

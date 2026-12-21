@@ -13,9 +13,8 @@ import './laneGuide.css'
  * nothing while there's no turn near, no lanes, or the truck is coming out of the turn just passed. The GPS's
  * scaled distances are no measure of "close" (junctionView.ts explains), so the same junction state decides.
  *
- * Two dialects: a glass card of its own under the Maps app's turn banner (MapView.tsx's guidance stack), and
- * inside the Dashboard's turn-by-turn widget (GuidanceCard.tsx), where the guidance card's blue glass is the
- * background.
+ * Two dialects: a glass card of its own at the top centre of the Maps app's map (MapView.tsx), and inside the
+ * Dashboard's turn-by-turn widget (GuidanceCard.tsx), where the guidance card's blue glass is the background.
  */
 export function LaneGuide({ variant }: { variant: 'banner' | 'widget' }) {
   const following = useLive((state) => junctionCardOf(state).following)

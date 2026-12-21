@@ -1250,9 +1250,7 @@ fn lay_out(tab: &mut Tab) {
     // frame pixel a CSS pixel, the rest of the frame white (measured in the frame captured as the cab gets it,
     // owner 2026-11-09: white bands at the page's right and bottom, the page too small). The window's own scale left
     // as the WebView's (0).
-    // The page's pixel ratio: its zoom, times the cab's own frame scale (a simulated cab drawn at more pixels
-    // each, `Config::scale`; the page's CSS viewport stays the same, the frame's pixels `scale` of them).
-    let _ = tab.view.set_rasterization_scale(given.2 * f64::from(tab.view.frame_scale()));
+    let _ = tab.view.set_rasterization_scale(given.2);
     let metrics = serde_json::json!({
         "width": given.0,
         "height": given.1,

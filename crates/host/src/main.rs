@@ -1,4 +1,4 @@
-//! Standalone host for development: `westplay-host [url] [--size WxH] [--scale S]`.
+//! Standalone host for development: `westplay-host [url] [--size WxH]`.
 //! Without a URL it shows the built-in test page.
 
 use std::path::PathBuf;
@@ -11,7 +11,6 @@ use westplay_host::{Config, Content, SCREEN_HEIGHT, SCREEN_WIDTH, TEST_PAGE, run
 fn main() {
     let mut width = SCREEN_WIDTH;
     let mut height = SCREEN_HEIGHT;
-    let mut scale = 1.0f32;
     let mut url = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -19,11 +18,6 @@ fn main() {
             if let Some((w, h)) = args.next().as_deref().and_then(|s| s.split_once('x')) {
                 width = w.parse().unwrap_or(width);
                 height = h.parse().unwrap_or(height);
-            }
-        } else if arg == "--scale" {
-            // The frame's pixels for each page pixel (a higher-resolution simulated cab).
-            if let Some(s) = args.next() {
-                scale = s.parse().unwrap_or(scale);
             }
         } else {
             url = Some(arg);
@@ -36,7 +30,6 @@ fn main() {
     let config = Config {
         width,
         height,
-        scale,
         content: url.map(Content::Url).unwrap_or_else(|| Content::Html(TEST_PAGE.to_string())),
         data_dir,
         open_request: Arc::default(),

@@ -1,5 +1,5 @@
 /* The lane guide (LaneGuide.tsx): the lanes of the road into the next turn, left to right as the driver sees
-   them. On the Maps app a glass card of its own in the turn banner's stack; on the Dashboard inside the
+   them. On the Maps app a glass card of its own at the top centre of the map; on the Dashboard inside the
    turn-by-turn widget's blue glass. Passable lanes are white, the route's own lane yellow (as on the junction
    map's arrow), the lanes the route can't take dimmed. */
 
@@ -11,13 +11,32 @@
   min-width: 0;
 }
 
-/* In the Maps app: the banner's width (the stack stretches its children), blue glass as the banner. */
+/* In the Maps app: a card of its own at the top of the map, centred, its lanes a size larger than the
+   Dashboard's; it hugs them (a margin short of the sides, never the whole map's width), blue glass as the banner. */
 .lane-guide-banner {
   --glass: rgb(10 112 235 / 0.78);
   --lg-rim-shade: 0;
   color: #fff;
-  padding: 9px 16px;
-  border-radius: 24px;
+  position: absolute;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 48px);
+  padding: 10px 18px;
+  border-radius: 26px;
+  z-index: 1;
+}
+
+.lane-guide-banner .lane-guide-lane {
+  width: 54px;
+  height: 54px;
+  border-radius: 14px;
+}
+
+.lane-guide-banner .lane-glyph {
+  width: 38px;
+  height: 38px;
 }
 
 /* On the Dashboard: inside the guidance card's blue glass, under its step and "then" rows. */
