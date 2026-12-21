@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
+  LANE_BAR_SIZE,
   LANE_BAR_STROKE_WIDTH,
   LANE_HEAD_CASING,
   LANE_ICON_KEYS,
+  LANE_MAP_SIZE,
   LANE_STROKE_WIDTH,
   laneArrowGeometry,
   laneArrowPaths,
   laneArrowPoint,
   laneBearing,
   laneFeatureProps,
+  laneGlyphBox,
   laneGlyphUnitPx,
   laneGlyphWidthPx,
   laneIconKey,
@@ -98,17 +101,39 @@ describe('laneArrowGeometry', () => {
     }
   })
 
-  it('shares one stem from the bottom, each way leaving it at its fork', () => {
+  it('shares one stem, each way leaving it at its fork', () => {
     for (const style of STYLES) {
       for (const key of LANE_ICON_KEYS) {
         const geometry = laneArrowGeometry(key, style)
         if (geometry.stem) {
-          expect(geometry.stem[0], `${style} ${key}`).toEqual([50, 92])
           for (const way of geometry.ways) expect(way.shaft[0], `${style} ${key}`).toEqual(geometry.stem.at(-1))
         } else {
           expect(geometry.ways, `${style} ${key}`).toHaveLength(1)
         }
       }
+    }
+  })
+
+  it('centres every picture on (50,50), and gives each style one size', () => {
+    for (const style of STYLES) {
+      for (const key of LANE_ICON_KEYS) {
+        const box = laneGlyphBox(key, style)
+        expect((box.minX + box.maxX) / 2, `${style} ${key}: x centre`).toBeCloseTo(50, 0)
+        expect((box.minY + box.maxY) / 2, `${style} ${key}: y centre`).toBeCloseTo(50, 0)
+      }
+    }
+    // Every picture fills its style's size along its longest side: a left, a right, a straight and a U-turn
+    // look the same size (bar beside the turn-by-turn glyph, map beside its lane neighbours).
+    for (const [style, target] of [
+      ['map', LANE_MAP_SIZE],
+      ['bar', LANE_BAR_SIZE],
+    ] as const) {
+      const spans = LANE_ICON_KEYS.map((key) => {
+        const box = laneGlyphBox(key, style)
+        return Math.max(box.maxX - box.minX, box.maxY - box.minY)
+      })
+      for (const span of spans) expect(span, style).toBeCloseTo(target, 0)
+      expect(Math.max(...spans) - Math.min(...spans), style).toBeLessThan(1)
     }
   })
 
@@ -190,13 +215,13 @@ describe('laneArrowGeometry', () => {
     expect(heightPx / laneGlyphWidthPx('straight')).toBeGreaterThan(2)
     expect(LANE_HEAD_CASING).toBeGreaterThan(0)
 
-    // The bar's arrow is the bold one: heads 26-28 units wide (a turn's base 28, a straight's 26), tails 11
-    // wide, so a left arrow is a clear 90° bend with a broad triangle, like the turn-by-turn glyph.
+    // The bar's arrow is the bold one: after fitting to LANE_BAR_SIZE, a straight head is ~24 units wide, a
+    // turn's ~29 x 37, the tails 11 wide — a clear 90° bend with a broad triangle, like the turn-by-turn glyph.
     const straight = laneArrowGeometry('straight', 'bar')
     const straightHead = straight.ways[0].head
     expect(
       Math.max(...straightHead.map(([x]) => x)) - Math.min(...straightHead.map(([x]) => x)),
-    ).toBeGreaterThanOrEqual(26)
+    ).toBeGreaterThanOrEqual(24)
     const left = laneArrowGeometry('left', 'bar').ways[0]
     const leftHead = left.head
     expect(Math.max(...leftHead.map(([, y]) => y)) - Math.min(...leftHead.map(([, y]) => y))).toBeGreaterThanOrEqual(26)

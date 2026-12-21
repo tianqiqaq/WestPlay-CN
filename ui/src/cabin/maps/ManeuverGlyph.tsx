@@ -1,19 +1,67 @@
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { Step } from './guidance'
+import { type GlyphFit, fitGlyph } from './maneuverFit'
 
 /**
  * A turn's arrow, drawn in-house in the spirit of CarPlay's: thick rounded strokes on a 48-unit square,
  * the way in from the bottom. A turn points where the road actually goes (its angle); a fork or an exit
  * shows the way not taken faintly; a roundabout shows its ring, the way round to the exit bright (round
  * anticlockwise, driving on the right), and the exit where it is.
+ *
+ * Every icon is then fitted to the square: its drawn bounding box is measured (getBBox, in layout, before the
+ * first paint), and the drawing is moved and scaled once (a single transform) so the box's centre is the
+ * viewBox's centre and its longest side MANEUVER_FIT units — the same for every turn, and for a turn any
+ * angle. Stroke widths are divided by the scale, so the strokes keep the same width in viewBox units.
  */
 export function ManeuverGlyph({ step, size }: { step: Step; size: number }) {
+  const inner = useRef<SVGGElement>(null)
+  const key = keyOf(step)
+  const [fitted, setFitted] = useState<{ key: string; fit: GlyphFit } | null>(null)
+  useLayoutEffect(() => {
+    const node = inner.current
+    // jsdom has no getBBox: there the icon draws untransformed, its original layout.
+    if (!node || typeof node.getBBox !== 'function') return
+    let box: DOMRect
+    try {
+      box = node.getBBox()
+    } catch {
+      return
+    }
+    if (!box || !(box.width > 0) || !(box.height > 0)) return
+    const next = fitGlyph(box)
+    setFitted((prev) =>
+      prev &&
+      prev.key === key &&
+      Math.abs(prev.fit.scale - next.scale) < 1e-4 &&
+      Math.abs(prev.fit.x - next.x) < 1e-3 &&
+      Math.abs(prev.fit.y - next.y) < 1e-3
+        ? prev
+        : { key, fit: next },
+    )
+  }, [key])
+  const fit = fitted && fitted.key === key ? fitted.fit : null
+  const scale = fit?.scale ?? 1
   return (
     <svg viewBox="0 0 48 48" width={size} height={size} aria-hidden className="maneuver-glyph">
-      <g fill="none" stroke="currentColor" strokeWidth={5} strokeLinecap="round" strokeLinejoin="round">
-        {glyph(step)}
+      <g transform={fit ? `translate(${fit.x} ${fit.y}) scale(${fit.scale})` : undefined}>
+        <g
+          ref={inner}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={5 / scale}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          {glyph(step, scale)}
+        </g>
       </g>
     </svg>
   )
+}
+
+/** What the drawing depends on: the same key keeps the same fit (a distance changing doesn't re-measure). */
+function keyOf(step: Step): string {
+  return step.kind === 'arrive' ? 'arrive' : `${step.maneuver.node}:${step.maneuver.turn}:${step.maneuver.angle}`
 }
 
 const FAINT = 0.35
@@ -29,8 +77,9 @@ function along(angle: number): [number, number] {
   return [Math.sin(radians), -Math.cos(radians)]
 }
 
-/** A line from `from` to `to`, ending in an arrowhead pointing along it. */
-function arrow(from: [number, number], to: [number, number], opacity = 1) {
+/** A line from `from` to `to`, ending in an arrowhead pointing along it. `scale` is the icon's fit scale, so
+ * the head's own stroke keeps the same width in viewBox units. */
+function arrow(from: [number, number], to: [number, number], opacity = 1, scale = 1) {
   const length = Math.hypot(to[0] - from[0], to[1] - from[1]) || 1
   const d: [number, number] = [(to[0] - from[0]) / length, (to[1] - from[1]) / length]
   const across: [number, number] = [-d[1], d[0]]
@@ -40,17 +89,21 @@ function arrow(from: [number, number], to: [number, number], opacity = 1) {
   return (
     <g opacity={opacity}>
       <path d={`M${from[0]} ${from[1]} L${to[0] - d[0] * ARROW_TIP} ${to[1] - d[1] * ARROW_TIP}`} />
-      <path d={`M${tip[0]} ${tip[1]} L${back(5, 6.5)} L${back(5, -6.5)} Z`} fill="currentColor" strokeWidth={2} />
+      <path
+        d={`M${tip[0]} ${tip[1]} L${back(5, 6.5)} L${back(5, -6.5)} Z`}
+        fill="currentColor"
+        strokeWidth={2 / scale}
+      />
     </g>
   )
 }
 
-function glyph(step: Step) {
+function glyph(step: Step, scale = 1) {
   if (step.kind === 'arrive') {
     return (
       <>
         <path d="M15 43V7" />
-        <path d="M15 8h20l-5 8 5 8H15" fill="currentColor" strokeWidth={3} />
+        <path d="M15 8h20l-5 8 5 8H15" fill="currentColor" strokeWidth={3 / scale} />
       </>
     )
   }
@@ -61,7 +114,7 @@ function glyph(step: Step) {
       return (
         <>
           <path d="M31 44V21a7 7 0 0 0-14 0v6" />
-          {arrow([17, 24], [17, 33])}
+          {arrow([17, 24], [17, 33], 1, scale)}
         </>
       )
     case 'keep-left':
@@ -70,8 +123,8 @@ function glyph(step: Step) {
       return (
         <>
           {stem}
-          {arrow([24, 26], [24 - side * 9, 9], FAINT)}
-          {arrow([24, 26], [24 + side * 9, 9])}
+          {arrow([24, 26], [24 - side * 9, 9], FAINT, scale)}
+          {arrow([24, 26], [24 + side * 9, 9], 1, scale)}
         </>
       )
     }
@@ -81,8 +134,8 @@ function glyph(step: Step) {
       return (
         <>
           {stem}
-          {arrow([24, 26], [24, 6], FAINT)}
-          {arrow([24, 30], [24 + side * 14, 12])}
+          {arrow([24, 26], [24, 6], FAINT, scale)}
+          {arrow([24, 30], [24 + side * 14, 12], 1, scale)}
         </>
       )
     }
@@ -102,7 +155,7 @@ function glyph(step: Step) {
         <>
           <circle cx={cx} cy={cy} r={r} opacity={FAINT} />
           <path d={`M24 44V${cy + r} A${r} ${r} 0 ${large} 0 ${exitAt[0]} ${exitAt[1]}`} />
-          {arrow(exitAt, [exitAt[0] + dx * arm, exitAt[1] + dy * arm])}
+          {arrow(exitAt, [exitAt[0] + dx * arm, exitAt[1] + dy * arm], 1, scale)}
         </>
       )
     }
@@ -115,7 +168,7 @@ function glyph(step: Step) {
       return (
         <>
           <path d={`M${x} 44V12`} />
-          {arrow([x, 12], [x + dx * 22, 12 + dy * 22])}
+          {arrow([x, 12], [x + dx * 22, 12 + dy * 22], 1, scale)}
         </>
       )
     }
@@ -125,7 +178,7 @@ function glyph(step: Step) {
       return (
         <>
           {stem}
-          {arrow([24, 26], [24 + dx * 15, 26 + dy * 15])}
+          {arrow([24, 26], [24 + dx * 15, 26 + dy * 15], 1, scale)}
         </>
       )
     }

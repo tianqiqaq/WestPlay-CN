@@ -240,24 +240,36 @@ export function heightOnSpan(points: readonly Point[], progress: Progress, heigh
 /** A stretch of the line on raised roads: x, z and how high it's drawn. */
 export type RaisedLine = [x: number, z: number, height: number][]
 
-/** `line` cut into what lies on the flat map and what's over it, each ending at the point the next starts from. */
+/**
+ * `line` cut into what lies on the flat map and what's over it, each ending at the point the next starts from. A point
+ * `hidden` (under a road over it) is left out of both: the road over covers it there.
+ */
 export function cutRaised(
   line: Point[],
   heightOf: (point: Point) => number,
+  hidden?: (point: Point) => boolean,
 ): { flat: Point[][]; raised: RaisedLine[] } {
   const flat: Point[][] = []
   const raised: RaisedLine[] = []
-  const high = (index: number) => heightOf(line[index]) > 0
+  const hiddenAt = (index: number) => hidden?.(line[index]) ?? false
+  const state = (index: number) => (hiddenAt(index) ? -1 : heightOf(line[index]) > 0 ? 1 : 0)
   let index = 0
   while (index < line.length) {
+    const stateHere = state(index)
+    if (stateHere < 0) {
+      index++
+      continue
+    }
     const start = index
-    if (high(index)) {
-      while (index < line.length && high(index)) index++
-      const stretch = line.slice(Math.max(start - 1, 0), Math.min(index + 1, line.length))
+    while (index < line.length && state(index) === stateHere) index++
+    if (stateHere > 0) {
+      // A raised stretch keeps its flat neighbours at both ends (so the line joins the flat map's); only visible ones.
+      const from = start > 0 && !hiddenAt(start - 1) ? start - 1 : start
+      const to = index < line.length && !hiddenAt(index) ? index : index - 1
+      const stretch = line.slice(from, to + 1)
       raised.push(stretch.map((point) => [point[0], point[1], heightOf(point)]))
-    } else {
-      while (index < line.length && !high(index)) index++
-      if (index - start > 1) flat.push(line.slice(start, index))
+    } else if (index - start > 1) {
+      flat.push(line.slice(start, index))
     }
   }
   return { flat, raised }

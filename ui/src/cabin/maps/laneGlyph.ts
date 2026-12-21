@@ -11,6 +11,10 @@ import type { LaneDir, LaneInfo } from '../../shared/host'
  * 0.34 m per pixel). `bar` is the lane bar's (Maps app and Dashboard): heavier tails and much larger heads, so
  * a left arrow reads as a left arrow at a glance beside the turn-by-turn glyph, as on Gaode's lane bar. Both
  * styles share the same keys, the same ways and the same builder; only the measurements below differ.
+ *
+ * Every picture is then centred on its 100 x 100 box's (50,50) and scaled to one size by its drawn extent
+ * (stroke and casings included): the map's to LANE_MAP_SIZE, the bar's to LANE_BAR_SIZE along its longest
+ * side, so a left, a right, a straight and a U-turn sit in the same place and look the same size.
  */
 
 /** The arrow pictures there are: each a lane's ways, the common ones. Anything else falls back to the nearest. */
@@ -459,15 +463,100 @@ function buildGeometry(key: LaneIconKey, s: GlyphSizes): LaneArrowGeometry {
   }
 }
 
+/** The longest side of a picture's drawn extent (stroke and heads included), in the 100-unit box: every picture
+ * is centred on (50,50) and scaled to its style's size, so all directions look the same size. The map's is
+ * the largest that keeps even the widest picture (left+right) inside the 4.5 m between lanes at the map's
+ * coarsest world scale (0.34 m per pixel): see laneGlyph.test.ts. */
+export const LANE_MAP_SIZE = 74
+export const LANE_BAR_SIZE = 88
+
+/** A picture's drawn extent in the 100-unit box: the heads' fills and the tails' strokes (with casings on the
+ * map). */
+export interface LaneGlyphBox {
+  minX: number
+  minY: number
+  maxX: number
+  maxY: number
+}
+
+function shaftHalf(style: LaneGlyphStyle): number {
+  return (style === 'bar' ? LANE_BAR_STROKE_WIDTH : LANE_CASING_WIDTH) / 2
+}
+
+function headHalf(style: LaneGlyphStyle): number {
+  return style === 'map' ? LANE_HEAD_CASING / 2 : 0
+}
+
+/** Every drawn point of a picture, with how far its stroke reaches past it. */
+interface DrawnPoint {
+  x: number
+  y: number
+  half: number
+}
+
+function drawnPoints(geometry: LaneArrowGeometry, style: LaneGlyphStyle): DrawnPoint[] {
+  const points: DrawnPoint[] = []
+  const shafts = [...(geometry.stem ? [geometry.stem] : []), ...geometry.ways.map((way) => way.shaft)]
+  for (const shaft of shafts) for (const [x, y] of shaft) points.push({ x, y, half: shaftHalf(style) })
+  for (const way of geometry.ways) for (const [x, y] of way.head) points.push({ x, y, half: headHalf(style) })
+  return points
+}
+
+/** The drawn extent of these points once scaled by `scale` (the stroke's half-width is not scaled: the bar's
+ * SVG and the map's canvas stroke the final, already-scaled paths). */
+function boundsAt(points: readonly DrawnPoint[], scale: number): LaneGlyphBox {
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const { x, y, half } of points) {
+    minX = Math.min(minX, x * scale - half)
+    minY = Math.min(minY, y * scale - half)
+    maxX = Math.max(maxX, x * scale + half)
+    maxY = Math.max(maxY, y * scale + half)
+  }
+  return { minX, minY, maxX, maxY }
+}
+
+/**
+ * Puts a picture's drawn extent's centre on (50,50), and scales it so its longest side is the style's size
+ * (LANE_MAP_SIZE / LANE_BAR_SIZE): every direction is thus the same size and in the same place. The scale is
+ * solved for with the strokes at their fixed width (so it is the drawn size that is unified, not just the
+ * centre lines), then one affine move is applied to the whole picture — the ways stay apart.
+ */
+function normGeometry(geometry: LaneArrowGeometry, style: LaneGlyphStyle): LaneArrowGeometry {
+  const points = drawnPoints(geometry, style)
+  const target = style === 'bar' ? LANE_BAR_SIZE : LANE_MAP_SIZE
+  let scale = 1
+  let box = boundsAt(points, scale)
+  for (let i = 0; i < 10; i++) {
+    const side = Math.max(box.maxX - box.minX, box.maxY - box.minY) || 1
+    const next = scale * (target / side)
+    if (Math.abs(next - scale) < 1e-7) break
+    scale = next
+    box = boundsAt(points, scale)
+  }
+  const shiftX = 50 - (box.minX + box.maxX) / 2
+  const shiftY = 50 - (box.minY + box.maxY) / 2
+  const move = ([x, y]: P): P => pt(x * scale + shiftX, y * scale + shiftY)
+  return {
+    stem: geometry.stem ? geometry.stem.map(move) : null,
+    ways: geometry.ways.map((way) => ({ shaft: way.shaft.map(move), head: way.head.map(move) })),
+  }
+}
+
 const GEOMETRY: Record<LaneGlyphStyle, Record<LaneIconKey, LaneArrowGeometry>> = {
-  map: Object.fromEntries(LANE_ICON_KEYS.map((key) => [key, buildGeometry(key, MAP_SIZES)])) as Record<
-    LaneIconKey,
-    LaneArrowGeometry
-  >,
-  bar: Object.fromEntries(LANE_ICON_KEYS.map((key) => [key, buildGeometry(key, BAR_SIZES)])) as Record<
-    LaneIconKey,
-    LaneArrowGeometry
-  >,
+  map: Object.fromEntries(
+    LANE_ICON_KEYS.map((key) => [key, normGeometry(buildGeometry(key, MAP_SIZES), 'map')]),
+  ) as Record<LaneIconKey, LaneArrowGeometry>,
+  bar: Object.fromEntries(
+    LANE_ICON_KEYS.map((key) => [key, normGeometry(buildGeometry(key, BAR_SIZES), 'bar')]),
+  ) as Record<LaneIconKey, LaneArrowGeometry>,
+}
+
+/** A picture's drawn extent (in the 100-unit box, its stroke and casings included). Its centre is (50,50). */
+export function laneGlyphBox(key: LaneIconKey, style: LaneGlyphStyle = 'map'): LaneGlyphBox {
+  return boundsAt(drawnPoints(GEOMETRY[style][key], style), 1)
 }
 
 /** The shape of a lane's picture: its stem, its ways' tails and heads. */

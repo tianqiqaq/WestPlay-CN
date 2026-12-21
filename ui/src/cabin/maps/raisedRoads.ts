@@ -19,7 +19,8 @@ import {
  * flat map's copy of what's in it goes (`flatCopy`), so a road isn't drawn twice, and till then the road is there. Over
  * water it paints the water back under each raised road. Then the shadows, then the roads and their sides, lowest first:
  * nothing writes depth, so what the map draws after this (the route, traffic) isn't cut by it. A second layer,
- * over the route's own, draws the stretches of the route that are on raised roads (route.ts cuts them out of its line).
+ * over the route's own, draws the stretches of the route that are on raised roads (route.ts cuts them out of its line);
+ * the stretches that pass under a raised road are left out of the flat route (`covered`), so the road over covers them.
  */
 
 export const RAISED_LAYER = 'raised-roads'
@@ -42,9 +43,11 @@ const LOOK_EVERY_MS = 300
 /** A tile's surfaces are found by cells: how many a side, and how many of a vertex's units one is. */
 const CELLS = 64
 const CELL_UNITS = 1024
-/** The route's edge, pixels, and how far above the road it lies, m (the line isn't cut by anything). */
+/** The route's edge, pixels, and how far above the road it lies, m. */
 const ROUTE_CASING = 4
 const ROUTE_ABOVE = 0.3
+/** How much higher a road over the route must be drawn for the route to go under it, m (a bridge clears by far more). */
+const UNDER_CLEARANCE = 1.5
 /** One metre in MapLibre's world (x and y 0 to 1), and how the ground's shadows fall from what casts them, m/m. */
 const METRE = 1 / 40075016.686
 const SHADOW = [0.7, 0.45] as const
@@ -172,6 +175,8 @@ export interface RaisedRoads {
   /** Keeps the tiles round the view loaded. Called every frame; looks now and then. */
   update(now: number): void
   surfaceAt: SurfaceAt
+  /** Whether a raised road is drawn over (x, z) above `height` (the route's drawn height, m): it covers the route. */
+  covered(x: number, z: number, height: number): boolean
   /** Changes as tiles come and go: what `surfaceAt` says then may be different. */
   tilesChanged(): number
   /** Shows the roads at their real heights, or the flat map's alone. */
@@ -270,6 +275,8 @@ export function raisedRoads(map: maplibregl.Map, address: string, appearance: ()
   let attributes: Record<string, number> = {}
   let changed = 0
   let showing = true
+  /** Whether the roads are drawn at their heights now (shown, and the map zoomed in enough): what they cover. */
+  let raisedUp = false
   let main: ArrayLike<number> | null = null
   let route: {
     program: WebGLProgram
@@ -340,11 +347,9 @@ export function raisedRoads(map: maplibregl.Map, address: string, appearance: ()
     changed++
   }
 
-  const surfaceAt: SurfaceAt = (x, z, near, reach) => {
-    if (!showing) return null
+  /** Each raised surface over (x, z), with its drawn height over the flat map and its height in the game, metres. */
+  function eachSurface(x: number, z: number, visit: (drawn: number, game: number) => void) {
     const world = worldOf(x, z)
-    let found: { drawn: number; game: number } | null = null
-    let off = reach
     for (const tile of tiles.values()) {
       const u = ((world[0] * TILES - tile.x + PAST) / (1 + 2 * PAST)) * 65535
       const v = ((world[1] * TILES - tile.y + PAST) / (1 + 2 * PAST)) * 65535
@@ -374,12 +379,32 @@ export function raisedRoads(map: maplibregl.Map, address: string, appearance: ()
         const game =
           tile.base +
           (signed(vertices[a + 3]) * onA + signed(vertices[b + 3]) * onB + signed(vertices[c + 3]) * onC) / 10
-        if (Math.abs(game - near) > off) continue
-        off = Math.abs(game - near)
-        found = { drawn: (vertices[a + 2] * onA + vertices[b + 2] * onB + vertices[c + 2] * onC) / 100, game }
+        visit((vertices[a + 2] * onA + vertices[b + 2] * onB + vertices[c + 2] * onC) / 100, game)
       }
     }
+  }
+
+  const surfaceAt: SurfaceAt = (x, z, near, reach) => {
+    if (!showing) return null
+    let found: { drawn: number; game: number } | null = null
+    let off = reach
+    eachSurface(x, z, (drawn, game) => {
+      const distance = Math.abs(game - near)
+      if (distance > off) return
+      off = distance
+      found = { drawn, game }
+    })
     return found
+  }
+
+  /** Whether a raised road is drawn over (x, z) above `height`: it covers the route there (only once the roads are up). */
+  const covered = (x: number, z: number, height: number): boolean => {
+    if (!showing || map.getZoom() < RISE_ZOOMS[0]) return false
+    let over = false
+    eachSurface(x, z, (drawn) => {
+      if (drawn > height + UNDER_CLEARANCE) over = true
+    })
+    return over
   }
 
   /** The tiles loaded that the view can see: past its corners there's no need to draw them. */
@@ -450,6 +475,12 @@ export function raisedRoads(map: maplibregl.Map, address: string, appearance: ()
   }
 
   function update(now: number) {
+    // Zooming in to where the roads rise, or out: the stretches of the route they cover change, so the route is asked again.
+    const up = showing && map.getZoom() >= RISE_ZOOMS[0]
+    if (up !== raisedUp) {
+      raisedUp = up
+      changed++
+    }
     if (now - looked < LOOK_EVERY_MS || !known || !showing || map.getZoom() < RISE_ZOOMS[0]) return
     looked = now
     const { lng, lat } = map.getCenter()
@@ -645,5 +676,5 @@ export function raisedRoads(map: maplibregl.Map, address: string, appearance: ()
     map.addLayer(routeLayer, OVER_ROUTE_LAYER)
     applyShown()
   })
-  return { update, surfaceAt, tilesChanged: () => changed, setShown, showRoute, screenLift }
+  return { update, surfaceAt, covered, tilesChanged: () => changed, setShown, showRoute, screenLift }
 }
