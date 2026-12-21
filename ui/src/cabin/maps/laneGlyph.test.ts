@@ -345,17 +345,22 @@ describe('laneArrowPoint', () => {
 })
 
 describe('laneTier and passable', () => {
-  it("lights a passable lane, the route's own lane brightest, anything else dimmed", () => {
-    expect(laneTier({ usable: true, trucks: true, chosen: false })).toBe('usable')
-    expect(laneTier({ usable: true, trucks: true, chosen: true })).toBe('chosen')
+  it('highlights every lane the truck may take that can follow the route, and dims anything else', () => {
+    expect(laneTier({ usable: true, trucks: true })).toBe('usable')
+    // The route's own lane isn't singled out: a lane it takes is highlighted like any other usable lane.
+    const taken: LaneInfo = {
+      dirs: ['straight'],
+      usable: true,
+      chosen: true,
+      trucks: true,
+      at: [0, 0],
+      dir: [0, -1],
+    }
+    expect(laneTier(taken)).toBe('usable')
     // Some lanes are for cars only.
-    expect(laneTier({ usable: true, trucks: false, chosen: false })).toBe('blocked')
-    expect(laneTier({ usable: false, trucks: true, chosen: false })).toBe('blocked')
-    // `chosen` is the prefab's first lane curve, and a prefab without a truck chain falls back to a car one:
-    // a chosen lane the truck may not take is dimmed too, never the brightest.
-    expect(laneTier({ usable: true, trucks: false, chosen: true })).toBe('blocked')
-    expect(laneTier({ usable: false, trucks: true, chosen: true })).toBe('blocked')
-    expect(laneTier({ usable: false, trucks: false, chosen: true })).toBe('blocked')
+    expect(laneTier({ usable: true, trucks: false })).toBe('blocked')
+    expect(laneTier({ usable: false, trucks: true })).toBe('blocked')
+    expect(laneTier({ usable: false, trucks: false })).toBe('blocked')
     expect(lanePassable({ usable: true, trucks: true })).toBe(true)
     expect(lanePassable({ usable: true, trucks: false })).toBe(false)
     expect(lanePassable({ usable: false, trucks: true })).toBe(false)

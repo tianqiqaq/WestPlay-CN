@@ -1,7 +1,7 @@
-/* The lane guide (LaneGuide.tsx): the lanes of the road into the next turn, left to right as the driver sees
+/* The lane guide (LaneGuide.tsx): the lanes of the road into the next junction, left to right as the driver sees
    them. On the Maps app a glass card of its own at the top centre of the map; on the Dashboard inside the
-   turn-by-turn widget's blue glass. Passable lanes are white, the route's own lane yellow (as on the junction
-   map's arrow), the lanes the route can't take dimmed. */
+   turn-by-turn widget's blue glass. The lanes the route can take are yellow (as the junction map's arrows), the
+   lanes the route can't take dimmed — all of the usable ones alike, the route's own lane not singled out. */
 
 .lane-guide {
   display: flex;
@@ -65,14 +65,9 @@
     box-shadow 160ms var(--motion-ease);
 }
 
-/* The route can take it: lit. */
+/* The route can take it: highlighted, with the junction map's yellow. Every lane that can follow the route is
+   highlighted alike — the route's own lane is not singled out (two straight lanes that both go are both the route's). */
 .lane-guide-lane.passable {
-  color: #fff;
-  background: rgb(255 255 255 / 0.14);
-}
-
-/* The lane the route takes: brightest, with the junction map's yellow. */
-.lane-guide-lane.chosen {
   color: #ffd60a;
   background: rgb(255 255 255 / 0.2);
   box-shadow: inset 0 0 0 2px rgb(255 214 10 / 0.85);

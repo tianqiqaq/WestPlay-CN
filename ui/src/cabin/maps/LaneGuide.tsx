@@ -8,7 +8,8 @@ import './laneGuide.css'
 /**
  * The lane guide: the lanes of the road into the next junction on the route, left to right as the driver sees
  * them, each a lane's arrows (one for every way it goes). What Gaode shows over the road: the lanes the route
- * can take lit, the ones it can't dimmed, the lane the route actually takes brightest.
+ * can take highlighted, the ones it can't dimmed — all of them alike, not just the lane the route's own line
+ * happens to take ("two straight lanes that both go are both the route's", the owner 2026-12-21).
  *
  * It shows the lanes of the route's next junction — a straight-through one included — so a multi-lane road's
  * lanes stay up the whole time ("the lanes are always there on a multi-lane road", the owner 2026-12-21); a
@@ -36,19 +37,18 @@ export function LaneGuide({ variant }: { variant: 'banner' | 'widget' }) {
           key={`${index}:${lane.dirs.join(',')}`}
           dirs={lane.dirs}
           passable={lanePassable(lane)}
-          chosen={lane.chosen && lanePassable(lane)}
         />
       ))}
     </div>
   )
 }
 
-/** One lane: its arrows, lit (passable), brightest (chosen), or dimmed. The lane bar's bold drawing (`bar`),
- * the same keys as the junction map's slim arrows. */
-function LaneGlyph({ dirs, passable, chosen }: { dirs: readonly LaneDir[]; passable: boolean; chosen: boolean }) {
+/** One lane: its arrows, highlighted (passable) or dimmed. The lane bar's bold drawing (`bar`), the same keys as
+ * the junction map's slim arrows. */
+function LaneGlyph({ dirs, passable }: { dirs: readonly LaneDir[]; passable: boolean }) {
   const { shafts, heads } = laneArrowPaths(laneIconKey(dirs), 'bar')
   return (
-    <div className={`lane-guide-lane${passable ? ' passable' : ''}${chosen ? ' chosen' : ''}`} aria-hidden>
+    <div className={`lane-guide-lane${passable ? ' passable' : ''}`} aria-hidden>
       <svg viewBox="0 0 100 100" className="lane-glyph">
         {shafts.map((d, index) => (
           <path

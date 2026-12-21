@@ -418,7 +418,7 @@ describe('lanesData', () => {
     expect(data.features.map((feature) => feature.properties)).toEqual([
       { key: 'left', bearing: 0, tier: 'blocked' },
       { key: 'straight', bearing: 0, tier: 'usable' },
-      { key: 'right', bearing: 0, tier: 'chosen' },
+      { key: 'right', bearing: 0, tier: 'usable' },
       { key: 'straight+diverge-right', bearing: 0, tier: 'usable' },
     ])
     // The arrows stay in the lanes' order, left to right (the features are not sorted).

@@ -642,15 +642,15 @@ export function laneGuideShown(
   return lanes.length > 0 && (lanes.length > 1 || (following && maneuver?.node === lanesNode))
 }
 
-/** How a lane is drawn: the route's own lane brightest (when it can be taken at all), a usable one lit,
- * anything else dimmed. */
-export type LaneTier = 'chosen' | 'usable' | 'blocked'
+/**
+ * How a lane is drawn: highlighted when the truck may take it and it can follow the route, dimmed otherwise. The
+ * route's own lane (`chosen`) isn't singled out: when several lanes can follow the route they are all highlighted
+ * alike (the owner 2026-12-21: two straight lanes that both go are both the route's).
+ */
+export type LaneTier = 'usable' | 'blocked'
 
-export function laneTier(lane: Pick<LaneInfo, 'usable' | 'trucks' | 'chosen'>): LaneTier {
-  // `chosen` is the first curve of the prefab's lane chain, and a prefab without a truck chain falls back to a
-  // car one: chosen can come with usable or trucks false. Only a lane the truck may take can be the route's lane.
-  if (!lanePassable(lane)) return 'blocked'
-  return lane.chosen ? 'chosen' : 'usable'
+export function laneTier(lane: Pick<LaneInfo, 'usable' | 'trucks'>): LaneTier {
+  return lanePassable(lane) ? 'usable' : 'blocked'
 }
 
 /**

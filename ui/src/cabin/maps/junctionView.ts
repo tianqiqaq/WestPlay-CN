@@ -439,17 +439,15 @@ const CHEVRON_ICON = 'junction-chevron'
 const LANES_SOURCE = 'junction-lanes'
 const LANES_LAYER = 'junction-lanes'
 const LANE_ICON_PREFIX = 'junction-lane-'
-const LANE_CHOSEN_SUFFIX = '-chosen'
-/** The arrow colours: the chosen lane yellow (as the route's arrows), the others white; and a dark casing. */
-const LANE_COLOURS = { normal: '#ffffff', chosen: '#ffd60a', casing: '#06232b' } as const
-/** How opaque each tier is drawn: the route's own lane at full, usable lanes bright, the rest dimmed. */
+const LANE_BRIGHT_SUFFIX = '-bright'
+/** The arrow colours: the lanes the route can take yellow (as the route's arrows), the others white; and a dark casing. */
+const LANE_COLOURS = { normal: '#ffffff', bright: '#ffd60a', casing: '#06232b' } as const
+/** How opaque each tier is drawn: the lanes the route can take at full, the rest dimmed. */
 const LANE_OPACITY: import('maplibre-gl').ExpressionSpecification = [
   'match',
   ['get', 'tier'],
-  'chosen',
-  1,
   'usable',
-  0.85,
+  1,
   'blocked',
   0.32,
   1,
@@ -686,16 +684,16 @@ function addLayers(instance: MapInstance): void {
       'icon-size': 1.35,
     },
   })
-  // The lanes' arrows: the pictures (white, and yellow for the chosen lane), then their source and layer, above
-  // the route so the chosen lane's arrow isn't hidden by the line (it stands before the junction, not on it).
+  // The lanes' arrows: the pictures (white, and yellow for the lanes the route can take), then their source and
+  // layer, above the route so those arrows aren't hidden by the line (they stand before the junction, not on it).
   for (const key of LANE_ICON_KEYS) {
     const base = `${LANE_ICON_PREFIX}${key}`
     if (!instance.hasImage(base)) {
       instance.addImage(base, laneIconImage(key, LANE_COLOURS.normal), { pixelRatio: LANE_ICON_PIXEL_RATIO })
     }
-    const chosen = `${base}${LANE_CHOSEN_SUFFIX}`
-    if (!instance.hasImage(chosen)) {
-      instance.addImage(chosen, laneIconImage(key, LANE_COLOURS.chosen), { pixelRatio: LANE_ICON_PIXEL_RATIO })
+    const bright = `${base}${LANE_BRIGHT_SUFFIX}`
+    if (!instance.hasImage(bright)) {
+      instance.addImage(bright, laneIconImage(key, LANE_COLOURS.bright), { pixelRatio: LANE_ICON_PIXEL_RATIO })
     }
   }
   if (!instance.getSource(LANES_SOURCE)) instance.addSource(LANES_SOURCE, { type: 'geojson', data: NO_LINE })
@@ -709,7 +707,7 @@ function addLayers(instance: MapInstance): void {
         'concat',
         LANE_ICON_PREFIX,
         ['get', 'key'],
-        ['case', ['==', ['get', 'tier'], 'chosen'], LANE_CHOSEN_SUFFIX, ''],
+        ['case', ['==', ['get', 'tier'], 'usable'], LANE_BRIGHT_SUFFIX, ''],
       ],
       // A lane's arrow turns with the road it's on: its `bearing` is the way the lane runs into the junction.
       'icon-rotate': ['get', 'bearing'],
