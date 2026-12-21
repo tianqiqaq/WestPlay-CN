@@ -795,11 +795,9 @@ const ROUTE_WIDTHS: [zoom: number, pixels: number][] = [
 ]
 
 /**
- * The route in Apple's blue, with a darker edge, over the flat roads, under the road numbers and the places. Where
- * it runs on a raised road the raised-roads layer draws it above the deck (RaisedRoute); where it runs under one the
- * road covers it and its line is cut there (raisedRoads.ts `covered`, route.ts `cutRaised`; the owner, 2026-12-21:
- * the route goes under a road over it as the map's roads do). Both edges below both fills, so the head and the rest
- * join without a seam.
+ * The route in Apple's blue, with a darker edge, over every road and bridge whichever way it passes them (owner
+ * 2026-10-31: the line is never cut), under the road numbers and the places. Both edges below both fills, so the
+ * head and the rest join without a seam.
  */
 function routeLayers(palette: Palette): LayerSpecification[] {
   const width = (extra: number): ExpressionSpecification =>

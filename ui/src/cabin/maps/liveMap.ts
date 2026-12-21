@@ -1059,14 +1059,8 @@ function syncRoute(target: LiveMap, now: number) {
   const progress = target.progress
   if (!progress) return
   const { heights } = shown
-  // A road drawn over the route here (on a bridge, at its height): the route goes under it, its line left out there.
-  const covered = (point: Point, height: number) => target.raised?.covered(point[0], point[1], height) ?? false
   if (progress.span !== shown.restAfter) {
-    const { flat, raised } = cutRaised(
-      restLine(shown.spans, progress.span),
-      (point) => heights.get(point) ?? 0,
-      (point) => covered(point, heights.get(point) ?? 0),
-    )
+    const { flat, raised } = cutRaised(restLine(shown.spans, progress.span), (point) => heights.get(point) ?? 0)
     rest.setData(linesOf(flat))
     shown.restRaised = raised
     shown.restAfter = progress.span
@@ -1078,8 +1072,7 @@ function syncRoute(target: LiveMap, now: number) {
   if (moved >= ROUTE_HEAD_STEP) {
     const line = approach ? [...approach, ...shown.spans[0].slice(1)] : headLine(shown.spans, progress)
     const atHeight = heightOnSpan(shown.spans[progress.span], progress, heights)
-    const heightAt = (point: Point) => (point === progress.at ? atHeight : (heights.get(point) ?? 0))
-    const { flat, raised } = cutRaised(line, heightAt, (point) => covered(point, heightAt(point)))
+    const { flat, raised } = cutRaised(line, (point) => (point === progress.at ? atHeight : (heights.get(point) ?? 0)))
     head.setData(linesOf(flat))
     shown.headRaised = raised
     shown.headFrom = progress.at

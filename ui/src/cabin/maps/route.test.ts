@@ -278,44 +278,6 @@ describe('the route on raised roads', () => {
     expect(cutRaised(line, () => 0)).toEqual({ flat: [line], raised: [] })
   })
 
-  it('leaves out a stretch under a road over it, the flat line going on beyond', () => {
-    const line = points(0, 10, 20, 30, 40, 50)
-    const hidden = (point: Point) => point[0] >= 20 && point[0] <= 30
-    expect(cutRaised(line, () => 0, hidden)).toEqual({
-      flat: [
-        [line[0], line[1]],
-        [line[4], line[5]],
-      ],
-      raised: [],
-    })
-  })
-
-  it('keeps a raised stretch to its visible neighbours when a road over it hides the rest', () => {
-    const line = points(0, 10, 20, 30, 40, 50, 60)
-    const high = new Map<Point, number>([
-      [line[2], 3],
-      [line[3], 4],
-      [line[4], 3],
-    ])
-    const hidden = (point: Point) => point[0] === 30
-    expect(cutRaised(line, (point) => high.get(point) ?? 0, hidden)).toEqual({
-      flat: [
-        [line[0], line[1]],
-        [line[5], line[6]],
-      ],
-      raised: [
-        [
-          [10, 0, 0],
-          [20, 0, 3],
-        ],
-        [
-          [40, 0, 3],
-          [50, 0, 0],
-        ],
-      ],
-    })
-  })
-
   it('knows the height between two points', () => {
     const line = points(0, 10)
     const heights = new Map<Point, number>([
