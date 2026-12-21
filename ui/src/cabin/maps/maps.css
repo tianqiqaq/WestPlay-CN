@@ -349,7 +349,8 @@
    whole. Over the map, not squeezing it. */
 .junction-overlay {
   position: relative;
-  width: 100%;
+  /* Twice the banner's width, its height by the same 16:9 (the owner: the card read too small on the map). */
+  width: 200%;
   aspect-ratio: 16 / 9;
   border-radius: var(--panel-radius);
   overflow: hidden;
