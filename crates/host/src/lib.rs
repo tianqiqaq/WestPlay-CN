@@ -893,6 +893,10 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 slot.store(value, Ordering::Release);
             }
             let _ = webview.post_json(&settings_message(&config.settings.get()));
+            // The mirror's crop follows the vehicle bar's switch as well: with the truck's strips given up, the app
+            // has the whole screen and the mirror shows it whole; the page's own insets follow the settings above.
+            // (The screen's layout is the loop's last: a layout that changed this turn re-applies the crop below.)
+            apply_mirror_crop(last_layout.unwrap_or(0), config.settings.get().screen.truck_strip);
             // The frames' quality and rate follow at once; a new port, the network or switching it off needs the
             // listener anew (the old one may hold the port the new one wants).
             let wanted_mirror = config.settings.get().mirror.clamped();
