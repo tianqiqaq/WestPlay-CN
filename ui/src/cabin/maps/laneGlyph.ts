@@ -6,10 +6,11 @@ import type { LaneDir, LaneInfo } from '../../shared/host'
  * is geometry here (projected, round joins and caps): SVG path strings for LaneGuide.tsx's `<svg>`, the same
  * strings stroked and filled on a canvas in junctionView.ts — one shape, two ways of drawing it.
  *
- * A lane's arrow is slim and long, as on a real road: a straight arrow is a narrow stem and a pointed head, a
- * turning arrow bends to the side only near its head, and a lane going two ways has a shared stem, the ways
- * splitting lower down with their heads apart (never overlapping), the straight head highest. The gentle ways
- * (diverge: leaving the main road; merge: joining it) bend about 45° and point to the side, unlike a 90° turn.
+ * One builder, two sizes. `map` is the junction map's: slim, long arrows with their heads near the width of a
+ * lane's mark on a road, so arrows in lanes 4.5 m apart don't overlap on the map (its coarsest scale is about
+ * 0.34 m per pixel). `bar` is the lane bar's (Maps app and Dashboard): heavier tails and much larger heads, so
+ * a left arrow reads as a left arrow at a glance beside the turn-by-turn glyph, as on Gaode's lane bar. Both
+ * styles share the same keys, the same ways and the same builder; only the measurements below differ.
  */
 
 /** The arrow pictures there are: each a lane's ways, the common ones. Anything else falls back to the nearest. */
@@ -98,6 +99,9 @@ export function laneIconKey(dirs: readonly LaneDir[]): LaneIconKey {
   return 'straight'
 }
 
+/** The two drawings of the same arrows: the junction map's slim ones, and the lane bar's bold ones. */
+export type LaneGlyphStyle = 'map' | 'bar'
+
 /** A point on the glyph's 100 x 100 unit grid (y down, up = the lane's way). */
 type P = [number, number]
 
@@ -113,8 +117,10 @@ export interface LaneArrowGeometry {
   ways: LaneArrowWay[]
 }
 
-/** The stroke width of the tails, in the glyph's units (both the bar's SVG and the map's canvas use it). */
+/** The tail's stroke width, in the glyph's units: the map's slim arrow, and the lane bar's bolder one (the
+ * lane bar's is the SVG's stroke; the map's is the colour stroke on its canvas). */
 export const LANE_STROKE_WIDTH = 8
+export const LANE_BAR_STROKE_WIDTH = 11
 /** The dark casing round the map's arrows: the tails', and the heads' (units of the 100 box). */
 export const LANE_CASING_WIDTH = 12
 export const LANE_HEAD_CASING = 6
@@ -176,109 +182,297 @@ function join(...pieces: P[][]): P[] {
   return points
 }
 
-const ORIGIN = pt(50, 92)
-const STRAIGHT_TIP = pt(50, 4)
-const STRAIGHT_BASE_Y = 24
-/** The straight way's head: tip at the top, the base 20 units below, 9 either side. */
-const STRAIGHT_HEAD: P[] = [STRAIGHT_TIP, pt(41, STRAIGHT_BASE_Y), pt(59, STRAIGHT_BASE_Y)]
-
-/** A straight tail from the fork `forkY` up to the head's base and the head. */
-function straightWay(forkY = 92): LaneArrowWay {
-  return { shaft: line(pt(50, forkY), pt(50, STRAIGHT_BASE_Y)), head: STRAIGHT_HEAD }
+/**
+ * The measurements of one drawing, in glyph units: the head sizes, how far from the centre line a side head
+ * stands and turns, the fork heights, and the U-turn loops. The builder below is shared; these are what differ
+ * between the map's slim arrows and the bar's bold ones.
+ */
+interface GlyphSizes {
+  straightHalf: number
+  straightBaseY: number
+  sideBase: number
+  sideHalf: number
+  sideLength: number
+  sideBend: number
+  sideStandaloneY: number
+  sideComboY: number
+  sidePairY: number
+  uTurnSideY: number
+  gentleHalf: number
+  gentleLength: number
+  gentleTaper: number
+  divergeFork: number
+  divergeStandalone: P
+  divergeCombo: P
+  mergeFork: number
+  mergeStandalone: P
+  mergeCombo: P
+  loopTop: number
+  loopHalf: number
+  loopLength: number
+  loopSideX: number
+  loopSideHeadY: number
+  loopStraightFork: number
+  loopStraightX: number
+  loopStraightHeadY: number
+  uTurnStemX: number
+  uTurnLoopX: number
+  uTurnBaseY: number
+  uTurnControlY: number
+  uTurnHeadY: number
 }
 
-/**
- * A lane turning left or right: the tail runs up to `y + 10`, bends to the side 8 units off the centre line, and
- * its head points sideways at `y` (the base 8 from the centre, the tip 20 further out).
- */
-function sideWay(forkY: number, y: number, side: -1 | 1): LaneArrowWay {
-  const base = 50 + side * 8
+/** The junction map's slim arrows: heads 9 units either side of their tip's axis, tails 8 wide. */
+const MAP_SIZES: GlyphSizes = {
+  straightHalf: 9,
+  straightBaseY: 24,
+  sideBase: 8,
+  sideHalf: 9,
+  sideLength: 20,
+  sideBend: 10,
+  sideStandaloneY: 36,
+  sideComboY: 50,
+  sidePairY: 42,
+  uTurnSideY: 40,
+  gentleHalf: 9,
+  gentleLength: 24,
+  gentleTaper: 6,
+  divergeFork: 80,
+  divergeStandalone: [62, 42],
+  divergeCombo: [68, 54],
+  mergeFork: 80,
+  mergeStandalone: [64, 42],
+  mergeCombo: [70, 58],
+  loopTop: 20,
+  loopHalf: 9,
+  loopLength: 22,
+  loopSideX: 70,
+  loopSideHeadY: 66,
+  loopStraightFork: 60,
+  loopStraightX: 70,
+  loopStraightHeadY: 66,
+  uTurnStemX: 58,
+  uTurnLoopX: 42,
+  uTurnBaseY: 50,
+  uTurnControlY: 26,
+  uTurnHeadY: 60,
+}
+
+/** The lane bar's bold arrows: heads 13 units either side (26 wide) and 22 long, tails 11 wide (SVG stroke),
+ * 14-unit bends and wider side gaps, so a turn reads as a turn at 42 px. */
+const BAR_SIZES: GlyphSizes = {
+  straightHalf: 13,
+  straightBaseY: 30,
+  sideBase: 10,
+  sideHalf: 14,
+  sideLength: 22,
+  sideBend: 14,
+  sideStandaloneY: 44,
+  sideComboY: 58,
+  sidePairY: 46,
+  uTurnSideY: 46,
+  gentleHalf: 13,
+  gentleLength: 22,
+  gentleTaper: 8,
+  divergeFork: 84,
+  divergeStandalone: [62, 46],
+  divergeCombo: [70, 64],
+  mergeFork: 84,
+  mergeStandalone: [66, 44],
+  mergeCombo: [72, 66],
+  loopTop: 26,
+  loopHalf: 14,
+  loopLength: 22,
+  loopSideX: 72,
+  loopSideHeadY: 70,
+  loopStraightFork: 60,
+  loopStraightX: 74,
+  loopStraightHeadY: 70,
+  uTurnStemX: 62,
+  uTurnLoopX: 38,
+  uTurnBaseY: 52,
+  uTurnControlY: 26,
+  uTurnHeadY: 62,
+}
+
+/** A straight tail from the fork `forkY` up to the head's base, and a head `half` either side of the axis. */
+function straightWay(s: GlyphSizes, forkY = 92): LaneArrowWay {
   return {
-    shaft: join(line(pt(50, forkY), pt(50, y + 10)), quad(pt(50, y + 10), pt(50, y), pt(base, y))),
-    head: [pt(base + side * 20, y), pt(base, y - 9), pt(base, y + 9)],
+    shaft: line(pt(50, forkY), pt(50, s.straightBaseY)),
+    head: [pt(50, 4), pt(50 - s.straightHalf, s.straightBaseY), pt(50 + s.straightHalf, s.straightBaseY)],
   }
 }
 
-/**
- * A diverge (leaving the road) or merge (joining it) lane: a gentle bend to 45° (diverge) or a 20° lean toward
- * the side (merge), its head at `base`, pointing that way — unlike a 90° turn.
- */
-function gentleWay(kind: 'diverge' | 'merge', forkY: number, side: -1 | 1, base: P): LaneArrowWay {
+/** A lane turning left or right: the tail runs up to `y + bend`, bends to the side, and its head points
+ * sideways at `y`, the base `sideBase` from the centre and the tip `sideLength` further out. */
+function sideWay(s: GlyphSizes, forkY: number, y: number, side: -1 | 1): LaneArrowWay {
+  const base = 50 + side * s.sideBase
+  return {
+    shaft: join(line(pt(50, forkY), pt(50, y + s.sideBend)), quad(pt(50, y + s.sideBend), pt(50, y), pt(base, y))),
+    head: [pt(base + side * s.sideLength, y), pt(base, y - s.sideHalf), pt(base, y + s.sideHalf)],
+  }
+}
+
+/** A diverge (leaving the road) or merge (joining it) lane: a gentle bend to 45° (diverge) or a 20° lean
+ * toward the side (merge), its head at `base` pointing that way — unlike a 90° turn. */
+function gentleWay(s: GlyphSizes, kind: 'diverge' | 'merge', forkY: number, side: -1 | 1, base: P): LaneArrowWay {
   const angle = kind === 'merge' ? (20 * Math.PI) / 180 : Math.PI / 4
   const d: P = [side * Math.sin(angle), -Math.cos(angle)]
   const p: P = [Math.cos(angle), side * Math.sin(angle)]
-  const tip = pt(base[0] + d[0] * 24, base[1] + d[1] * 24)
+  const tip = pt(base[0] + d[0] * s.gentleLength, base[1] + d[1] * s.gentleLength)
+  const t = s.gentleTaper
   const shaft =
     kind === 'diverge'
-      ? join(cubic(pt(50, forkY), pt(50, forkY - 6), pt(base[0] - d[0] * 6, base[1] - d[1] * 6), base, 16))
-      : join(cubic(pt(50, forkY), pt(50, Math.min(forkY - 8, base[1] + 10)), pt(base[0], base[1] + 16), base, 16))
+      ? cubic(pt(50, forkY), pt(50, forkY - t), pt(base[0] - d[0] * t, base[1] - d[1] * t), base, 16)
+      : cubic(pt(50, forkY), pt(50, Math.min(forkY - 8, base[1] + 10)), pt(base[0], base[1] + 16), base, 16)
   return {
     shaft,
-    head: [tip, pt(base[0] + p[0] * 9, base[1] + p[1] * 9), pt(base[0] - p[0] * 9, base[1] - p[1] * 9)],
+    head: [
+      tip,
+      pt(base[0] + p[0] * s.gentleHalf, base[1] + p[1] * s.gentleHalf),
+      pt(base[0] - p[0] * s.gentleHalf, base[1] - p[1] * s.gentleHalf),
+    ],
   }
 }
 
-/** A U-turn done on the left of the centre (or right, `side = 1`): up, round the top, down, head down. */
-function loopWay(forkY: number, x1: number, headY: number, side: 1 | -1 = 1): LaneArrowWay {
+/** A U-turn done beside the centre: up from the fork (x = 50), round the top to `x1`, down, head down. */
+function loopWay(s: GlyphSizes, forkY: number, x1: number, headY: number): LaneArrowWay {
   return {
     shaft: join(
-      cubic(pt(50, forkY), pt(50, forkY - 20), pt(x1, forkY - 20), pt(x1, forkY)),
+      cubic(pt(50, forkY), pt(50, forkY - s.loopTop), pt(x1, forkY - s.loopTop), pt(x1, forkY)),
       line(pt(x1, forkY), pt(x1, headY)),
     ),
-    head: [pt(x1, headY + 22), pt(x1 - side * 9, headY), pt(x1 + side * 9, headY)],
+    head: [pt(x1, headY + s.loopLength), pt(x1 - s.loopHalf, headY), pt(x1 + s.loopHalf, headY)],
   }
 }
 
-const STANDALONE_U_TURN: LaneArrowWay = {
-  shaft: join(
-    line(pt(58, 92), pt(58, 50)),
-    cubic(pt(58, 50), pt(58, 26), pt(42, 26), pt(42, 50)),
-    line(pt(42, 50), pt(42, 60)),
-  ),
-  head: [pt(42, 82), pt(33, 60), pt(51, 60)],
+/** A U-turn alone: up the right side, round the top, down the left, head down. */
+function uTurnWay(s: GlyphSizes): LaneArrowWay {
+  return {
+    shaft: join(
+      line(pt(s.uTurnStemX, 92), pt(s.uTurnStemX, s.uTurnBaseY)),
+      cubic(
+        pt(s.uTurnStemX, s.uTurnBaseY),
+        pt(s.uTurnStemX, s.uTurnControlY),
+        pt(s.uTurnLoopX, s.uTurnControlY),
+        pt(s.uTurnLoopX, s.uTurnBaseY),
+      ),
+      line(pt(s.uTurnLoopX, s.uTurnBaseY), pt(s.uTurnLoopX, s.uTurnHeadY)),
+    ),
+    head: [
+      pt(s.uTurnLoopX, s.uTurnHeadY + s.loopLength),
+      pt(s.uTurnLoopX - s.loopHalf, s.uTurnHeadY),
+      pt(s.uTurnLoopX + s.loopHalf, s.uTurnHeadY),
+    ],
+  }
 }
 
-/** The geometry of a lane's picture, built once per key and kept. */
-const GEOMETRY: Record<LaneIconKey, LaneArrowGeometry> = {
-  straight: { stem: null, ways: [straightWay()] },
-  left: { stem: null, ways: [sideWay(92, 36, -1)] },
-  right: { stem: null, ways: [sideWay(92, 36, 1)] },
-  'u-turn': { stem: null, ways: [STANDALONE_U_TURN] },
-  'straight+left': { stem: line(ORIGIN, pt(50, 60)), ways: [straightWay(60), sideWay(60, 50, -1)] },
-  'straight+right': { stem: line(ORIGIN, pt(50, 60)), ways: [straightWay(60), sideWay(60, 50, 1)] },
-  'left+right': { stem: line(ORIGIN, pt(50, 52)), ways: [sideWay(52, 42, -1), sideWay(52, 42, 1)] },
-  'straight+left+right': {
-    stem: line(ORIGIN, pt(50, 60)),
-    ways: [straightWay(60), sideWay(60, 50, -1), sideWay(60, 50, 1)],
-  },
-  'diverge-left': { stem: null, ways: [gentleWay('diverge', 92, -1, pt(38, 42))] },
-  'diverge-right': { stem: null, ways: [gentleWay('diverge', 92, 1, pt(62, 42))] },
-  'merge-left': { stem: null, ways: [gentleWay('merge', 92, -1, pt(36, 42))] },
-  'merge-right': { stem: null, ways: [gentleWay('merge', 92, 1, pt(64, 42))] },
-  'straight+diverge-left': {
-    stem: line(ORIGIN, pt(50, 80)),
-    ways: [straightWay(80), gentleWay('diverge', 80, -1, pt(32, 54))],
-  },
-  'straight+diverge-right': {
-    stem: line(ORIGIN, pt(50, 80)),
-    ways: [straightWay(80), gentleWay('diverge', 80, 1, pt(68, 54))],
-  },
-  'straight+merge-left': {
-    stem: line(ORIGIN, pt(50, 80)),
-    ways: [straightWay(80), gentleWay('merge', 80, -1, pt(30, 58))],
-  },
-  'straight+merge-right': {
-    stem: line(ORIGIN, pt(50, 80)),
-    ways: [straightWay(80), gentleWay('merge', 80, 1, pt(70, 58))],
-  },
-  'left+u-turn': { stem: line(ORIGIN, pt(50, 50)), ways: [sideWay(50, 40, -1), loopWay(50, 70, 66)] },
-  'right+u-turn': { stem: line(ORIGIN, pt(50, 50)), ways: [sideWay(50, 40, 1), loopWay(50, 30, 66, -1)] },
-  'straight+u-turn': { stem: line(ORIGIN, pt(50, 60)), ways: [straightWay(60), loopWay(60, 70, 66)] },
+/** The same point on the other side of the centre line. */
+function mirrored([x, y]: P): P {
+  return [100 - x, y]
+}
+
+/** One lane picture, built from a style's measurements. */
+function buildGeometry(key: LaneIconKey, s: GlyphSizes): LaneArrowGeometry {
+  const origin = pt(50, 92)
+  switch (key) {
+    case 'straight':
+      return { stem: null, ways: [straightWay(s)] }
+    case 'left':
+      return { stem: null, ways: [sideWay(s, 92, s.sideStandaloneY, -1)] }
+    case 'right':
+      return { stem: null, ways: [sideWay(s, 92, s.sideStandaloneY, 1)] }
+    case 'u-turn':
+      return { stem: null, ways: [uTurnWay(s)] }
+    case 'straight+left': {
+      const fork = s.sideComboY + s.sideBend
+      return { stem: line(origin, pt(50, fork)), ways: [straightWay(s, fork), sideWay(s, fork, s.sideComboY, -1)] }
+    }
+    case 'straight+right': {
+      const fork = s.sideComboY + s.sideBend
+      return { stem: line(origin, pt(50, fork)), ways: [straightWay(s, fork), sideWay(s, fork, s.sideComboY, 1)] }
+    }
+    case 'left+right': {
+      const fork = s.sidePairY + s.sideBend
+      return {
+        stem: line(origin, pt(50, fork)),
+        ways: [sideWay(s, fork, s.sidePairY, -1), sideWay(s, fork, s.sidePairY, 1)],
+      }
+    }
+    case 'straight+left+right': {
+      const fork = s.sideComboY + s.sideBend
+      return {
+        stem: line(origin, pt(50, fork)),
+        ways: [straightWay(s, fork), sideWay(s, fork, s.sideComboY, -1), sideWay(s, fork, s.sideComboY, 1)],
+      }
+    }
+    case 'diverge-left':
+      return { stem: null, ways: [gentleWay(s, 'diverge', 92, -1, mirrored(s.divergeStandalone))] }
+    case 'diverge-right':
+      return { stem: null, ways: [gentleWay(s, 'diverge', 92, 1, s.divergeStandalone)] }
+    case 'merge-left':
+      return { stem: null, ways: [gentleWay(s, 'merge', 92, -1, mirrored(s.mergeStandalone))] }
+    case 'merge-right':
+      return { stem: null, ways: [gentleWay(s, 'merge', 92, 1, s.mergeStandalone)] }
+    case 'straight+diverge-left':
+      return {
+        stem: line(origin, pt(50, s.divergeFork)),
+        ways: [straightWay(s, s.divergeFork), gentleWay(s, 'diverge', s.divergeFork, -1, mirrored(s.divergeCombo))],
+      }
+    case 'straight+diverge-right':
+      return {
+        stem: line(origin, pt(50, s.divergeFork)),
+        ways: [straightWay(s, s.divergeFork), gentleWay(s, 'diverge', s.divergeFork, 1, s.divergeCombo)],
+      }
+    case 'straight+merge-left':
+      return {
+        stem: line(origin, pt(50, s.mergeFork)),
+        ways: [straightWay(s, s.mergeFork), gentleWay(s, 'merge', s.mergeFork, -1, mirrored(s.mergeCombo))],
+      }
+    case 'straight+merge-right':
+      return {
+        stem: line(origin, pt(50, s.mergeFork)),
+        ways: [straightWay(s, s.mergeFork), gentleWay(s, 'merge', s.mergeFork, 1, s.mergeCombo)],
+      }
+    case 'left+u-turn': {
+      const fork = s.uTurnSideY + s.sideBend
+      return {
+        stem: line(origin, pt(50, fork)),
+        ways: [sideWay(s, fork, s.uTurnSideY, -1), loopWay(s, fork, s.loopSideX, s.loopSideHeadY)],
+      }
+    }
+    case 'right+u-turn': {
+      const fork = s.uTurnSideY + s.sideBend
+      return {
+        stem: line(origin, pt(50, fork)),
+        ways: [sideWay(s, fork, s.uTurnSideY, 1), loopWay(s, fork, 100 - s.loopSideX, s.loopSideHeadY)],
+      }
+    }
+    case 'straight+u-turn':
+      return {
+        stem: line(origin, pt(50, s.loopStraightFork)),
+        ways: [
+          straightWay(s, s.loopStraightFork),
+          loopWay(s, s.loopStraightFork, s.loopStraightX, s.loopStraightHeadY),
+        ],
+      }
+  }
+}
+
+const GEOMETRY: Record<LaneGlyphStyle, Record<LaneIconKey, LaneArrowGeometry>> = {
+  map: Object.fromEntries(LANE_ICON_KEYS.map((key) => [key, buildGeometry(key, MAP_SIZES)])) as Record<
+    LaneIconKey,
+    LaneArrowGeometry
+  >,
+  bar: Object.fromEntries(LANE_ICON_KEYS.map((key) => [key, buildGeometry(key, BAR_SIZES)])) as Record<
+    LaneIconKey,
+    LaneArrowGeometry
+  >,
 }
 
 /** The shape of a lane's picture: its stem, its ways' tails and heads. */
-export function laneArrowGeometry(key: LaneIconKey): LaneArrowGeometry {
-  return GEOMETRY[key]
+export function laneArrowGeometry(key: LaneIconKey, style: LaneGlyphStyle = 'map'): LaneArrowGeometry {
+  return GEOMETRY[style][key]
 }
 
 /** A lane's arrow: the tail strokes and the filled heads, as SVG path strings in a 100 x 100 box (up = north). */
@@ -293,22 +487,27 @@ function pathOf(points: readonly P[], close = false): string {
   return close ? `${body} Z` : body
 }
 
-const PATHS: Record<LaneIconKey, LaneArrowPaths> = Object.fromEntries(
-  LANE_ICON_KEYS.map((key) => {
-    const geometry = GEOMETRY[key]
-    return [
-      key,
-      {
-        shafts: [...(geometry.stem ? [pathOf(geometry.stem)] : []), ...geometry.ways.map((way) => pathOf(way.shaft))],
-        heads: geometry.ways.map((way) => pathOf(way.head, true)),
-      },
-    ]
-  }),
-) as Record<LaneIconKey, LaneArrowPaths>
+const PATHS: Record<LaneGlyphStyle, Record<LaneIconKey, LaneArrowPaths>> = {
+  map: Object.fromEntries(LANE_ICON_KEYS.map((key) => [key, pathsOf(GEOMETRY.map[key])])) as Record<
+    LaneIconKey,
+    LaneArrowPaths
+  >,
+  bar: Object.fromEntries(LANE_ICON_KEYS.map((key) => [key, pathsOf(GEOMETRY.bar[key])])) as Record<
+    LaneIconKey,
+    LaneArrowPaths
+  >,
+}
+
+function pathsOf(geometry: LaneArrowGeometry): LaneArrowPaths {
+  return {
+    shafts: [...(geometry.stem ? [pathOf(geometry.stem)] : []), ...geometry.ways.map((way) => pathOf(way.shaft))],
+    heads: geometry.ways.map((way) => pathOf(way.head, true)),
+  }
+}
 
 /** The path strings for a lane's picture (its key's ways); the bar's SVG and the map's canvas both draw these. */
-export function laneArrowPaths(key: LaneIconKey): LaneArrowPaths {
-  return PATHS[key]
+export function laneArrowPaths(key: LaneIconKey, style: LaneGlyphStyle = 'map'): LaneArrowPaths {
+  return PATHS[style][key]
 }
 
 /** The map's scale from glyph units to CSS pixels (the icon's whole canvas, border included). */
@@ -318,7 +517,7 @@ export function laneGlyphUnitPx(): number {
 
 /** How wide a picture is drawn on the map, CSS pixels, casing included — for the lane-spacing test. */
 export function laneGlyphWidthPx(key: LaneIconKey): number {
-  const geometry = GEOMETRY[key]
+  const geometry = GEOMETRY.map[key]
   let min = Infinity
   let max = -Infinity
   const add = (x: number, casing: number) => {

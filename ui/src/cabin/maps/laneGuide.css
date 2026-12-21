@@ -29,14 +29,14 @@
 }
 
 .lane-guide-banner .lane-guide-lane {
-  width: 54px;
-  height: 54px;
-  border-radius: 14px;
+  width: 58px;
+  height: 58px;
+  border-radius: 15px;
 }
 
 .lane-guide-banner .lane-glyph {
-  width: 38px;
-  height: 38px;
+  width: 42px;
+  height: 42px;
 }
 
 /* On the Dashboard: inside the guidance card's blue glass, under its step and "then" rows. */

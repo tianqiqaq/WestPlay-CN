@@ -1,7 +1,7 @@
 import type { LaneDir } from '../../shared/host'
 import { junctionCardOf } from '../dashboard/junctionCard'
 import { useLive } from '../state/store'
-import { LANE_STROKE_WIDTH, laneArrowPaths, laneIconKey, lanePassable } from './laneGlyph'
+import { LANE_BAR_STROKE_WIDTH, laneArrowPaths, laneIconKey, lanePassable } from './laneGlyph'
 import './laneGuide.css'
 
 /**
@@ -38,9 +38,10 @@ export function LaneGuide({ variant }: { variant: 'banner' | 'widget' }) {
   )
 }
 
-/** One lane: its arrows, lit (passable), brightest (chosen), or dimmed. */
+/** One lane: its arrows, lit (passable), brightest (chosen), or dimmed. The lane bar's bold drawing (`bar`),
+ * the same keys as the junction map's slim arrows. */
 function LaneGlyph({ dirs, passable, chosen }: { dirs: readonly LaneDir[]; passable: boolean; chosen: boolean }) {
-  const { shafts, heads } = laneArrowPaths(laneIconKey(dirs))
+  const { shafts, heads } = laneArrowPaths(laneIconKey(dirs), 'bar')
   return (
     <div className={`lane-guide-lane${passable ? ' passable' : ''}${chosen ? ' chosen' : ''}`} aria-hidden>
       <svg viewBox="0 0 100 100" className="lane-glyph">
@@ -50,7 +51,7 @@ function LaneGlyph({ dirs, passable, chosen }: { dirs: readonly LaneDir[]; passa
             d={d}
             fill="none"
             stroke="currentColor"
-            strokeWidth={LANE_STROKE_WIDTH}
+            strokeWidth={LANE_BAR_STROKE_WIDTH}
             strokeLinecap="round"
             strokeLinejoin="round"
           />
