@@ -1,16 +1,24 @@
 import { describe, expect, it } from 'vitest'
 import {
+  LANE_HEAD_CASING,
   LANE_ICON_KEYS,
+  LANE_STROKE_WIDTH,
+  laneArrowGeometry,
   laneArrowPaths,
   laneArrowPoint,
   laneBearing,
   laneFeatureProps,
+  laneGlyphUnitPx,
+  laneGlyphWidthPx,
   laneIconKey,
   lanePassable,
   laneTier,
   type LaneIconKey,
 } from './laneGlyph'
 import type { LaneInfo } from '../../shared/host'
+
+/** A point of the 100 x 100 glyph grid. */
+type P = [number, number]
 
 describe('laneIconKey', () => {
   it('gives the common ways their own pictures', () => {
@@ -24,16 +32,34 @@ describe('laneIconKey', () => {
     expect(laneIconKey(['straight', 'left', 'right'])).toBe('straight+left+right')
   })
 
+  it('has pictures for the gentle ways (diverge, merge) with and without straight', () => {
+    expect(laneIconKey(['diverge-left'])).toBe('diverge-left')
+    expect(laneIconKey(['diverge-right'])).toBe('diverge-right')
+    expect(laneIconKey(['merge-left'])).toBe('merge-left')
+    expect(laneIconKey(['merge-right'])).toBe('merge-right')
+    expect(laneIconKey(['straight', 'diverge-right'])).toBe('straight+diverge-right')
+    expect(laneIconKey(['diverge-left', 'straight'])).toBe('straight+diverge-left')
+    expect(laneIconKey(['straight', 'merge-right'])).toBe('straight+merge-right')
+    expect(laneIconKey(['merge-left', 'straight'])).toBe('straight+merge-left')
+  })
+
+  it('keeps the ways beside a U-turn (no longer only the U-turn)', () => {
+    expect(laneIconKey(['left', 'u-turn'])).toBe('left+u-turn')
+    expect(laneIconKey(['u-turn', 'left'])).toBe('left+u-turn')
+    expect(laneIconKey(['right', 'u-turn'])).toBe('right+u-turn')
+    expect(laneIconKey(['straight', 'u-turn'])).toBe('straight+u-turn')
+  })
+
   it('falls back to a picture it has, for anything else', () => {
     expect(laneIconKey([])).toBe('straight')
-    expect(laneIconKey(['straight', 'u-turn'])).toBe('u-turn')
-    expect(laneIconKey(['u-turn', 'left'])).toBe('u-turn')
+    expect(laneIconKey(['u-turn', 'left', 'straight'])).toBe('straight+left')
     expect(laneIconKey(['left', 'straight', 'straight'])).toBe('straight+left')
+    expect(laneIconKey(['diverge-right', 'merge-left'])).toBe('diverge-right')
   })
 })
 
-describe('laneArrowPaths', () => {
-  it('has a picture for every key, with as many heads as ways it draws', () => {
+describe('laneArrowGeometry', () => {
+  it("has a picture for every key, with the key's ways as its ways", () => {
     const heads: Record<LaneIconKey, number> = {
       straight: 1,
       left: 1,
@@ -43,35 +69,200 @@ describe('laneArrowPaths', () => {
       'straight+right': 2,
       'left+right': 2,
       'straight+left+right': 3,
+      'diverge-left': 1,
+      'diverge-right': 1,
+      'merge-left': 1,
+      'merge-right': 1,
+      'straight+diverge-left': 2,
+      'straight+diverge-right': 2,
+      'straight+merge-left': 2,
+      'straight+merge-right': 2,
+      'left+u-turn': 2,
+      'right+u-turn': 2,
+      'straight+u-turn': 2,
     }
     for (const key of LANE_ICON_KEYS) {
+      const geometry = laneArrowGeometry(key)
       const paths = laneArrowPaths(key)
-      expect(paths.shafts.length, key).toBeGreaterThan(0)
-      expect(paths.heads.length, key).toBe(heads[key])
-      for (const d of [...paths.shafts, ...paths.heads]) expect(d, key).toMatch(/^M[\d. ]+[LQCZ]/)
+      expect(geometry.ways.length, key).toBe(heads[key])
+      expect(geometry.ways.length, key).toBe(key.split('+').length)
+      expect(paths.heads.length, key).toBe(geometry.ways.length)
+      expect(paths.shafts.length, key).toBe(geometry.ways.length + (geometry.stem ? 1 : 0))
+      for (const d of [...paths.shafts, ...paths.heads]) expect(d, key).toMatch(/^M[\d. ]+L[\d. L]+/)
     }
   })
 
-  it('draws the combination pictures as their parts', () => {
-    expect(laneArrowPaths('straight+left').heads).toEqual([
-      ...laneArrowPaths('straight').heads,
-      ...laneArrowPaths('left').heads,
-    ])
-    expect(laneArrowPaths('straight+right').heads).toEqual([
-      ...laneArrowPaths('straight').heads,
-      ...laneArrowPaths('right').heads,
-    ])
-    expect(laneArrowPaths('left+right').heads).toEqual([
-      ...laneArrowPaths('left').heads,
-      ...laneArrowPaths('right').heads,
-    ])
-    expect(laneArrowPaths('straight+left+right').heads).toEqual([
-      ...laneArrowPaths('straight').heads,
-      ...laneArrowPaths('left').heads,
-      ...laneArrowPaths('right').heads,
-    ])
+  it('shares one stem from the bottom, each way leaving it at its fork', () => {
+    for (const key of LANE_ICON_KEYS) {
+      const geometry = laneArrowGeometry(key)
+      if (geometry.stem) {
+        expect(geometry.stem[0], key).toEqual([50, 92])
+        for (const way of geometry.ways) expect(way.shaft[0], key).toEqual(geometry.stem.at(-1))
+      } else {
+        expect(geometry.ways, key).toHaveLength(1)
+      }
+    }
+  })
+
+  it('keeps every pair of heads apart, and side heads clearly below a straight head', () => {
+    for (const key of LANE_ICON_KEYS) {
+      const geometry = laneArrowGeometry(key)
+      for (let a = 0; a < geometry.ways.length; a++) {
+        for (let b = a + 1; b < geometry.ways.length; b++) {
+          const distance = polygonDistance(geometry.ways[a].head, geometry.ways[b].head)
+          expect(distance, `${key}: heads ${a} and ${b}`).toBeGreaterThan(10)
+        }
+      }
+      if (key.startsWith('straight') && geometry.ways.length > 1) {
+        const straight = geometry.ways[0]
+        const straightBottom = Math.max(...straight.head.map(([, y]) => y))
+        for (const way of geometry.ways.slice(1)) {
+          const top = Math.min(...way.head.map(([, y]) => y))
+          expect(top, `${key}: side head below the straight head`).toBeGreaterThan(straightBottom + 5)
+        }
+      }
+    }
+  })
+
+  it("keeps every head clear of every other way's tail and the stem", () => {
+    for (const key of LANE_ICON_KEYS) {
+      const geometry = laneArrowGeometry(key)
+      const shafts: { label: string; points: P[] }[] = []
+      if (geometry.stem) shafts.push({ label: 'stem', points: geometry.stem })
+      geometry.ways.forEach((way, i) => {
+        shafts.push({ label: `way ${i}`, points: way.shaft })
+        for (const other of shafts) {
+          if (other.label === `way ${i}`) continue
+          const distance = polygonPolylineDistance(way.head, other.points)
+          expect(distance, `${key}: head ${i} against ${other.label}`).toBeGreaterThan(LANE_STROKE_WIDTH / 2)
+        }
+      })
+    }
+  })
+
+  it("doesn't let two tails cross after they've left the shared fork", () => {
+    for (const key of LANE_ICON_KEYS) {
+      const geometry = laneArrowGeometry(key)
+      const shafts: { label: string; points: P[] }[] = []
+      if (geometry.stem) shafts.push({ label: 'stem', points: geometry.stem })
+      geometry.ways.forEach((way, i) => shafts.push({ label: `way ${i}`, points: way.shaft }))
+      for (let a = 0; a < shafts.length; a++) {
+        for (let b = a + 1; b < shafts.length; b++) {
+          // Where the strokes touch (centres closer than the stroke's width) must be one run, at the fork.
+          for (const [from, to] of [
+            [shafts[a], shafts[b]],
+            [shafts[b], shafts[a]],
+          ] as const) {
+            const touching = from.points.map((p) => distanceToPolyline(p, to.points) < LANE_STROKE_WIDTH)
+            expect(contiguous(touching), `${key}: ${from.label} against ${to.label}`).toBe(true)
+          }
+        }
+      }
+    }
+  })
+
+  it('fits between neighbouring lanes on the junction map, and is narrow and long', () => {
+    // 4.5 m between lanes at the map's coarsest world scale (0.34 m per pixel): 13.2 px. The widest picture
+    // (casing included) must stay inside that, so two lanes' arrows never overlap.
+    const lane = 4.5 / 0.34
+    for (const key of LANE_ICON_KEYS) {
+      expect(laneGlyphWidthPx(key), key).toBeLessThan(lane)
+    }
+    // The straight arrow is narrow and long: at least twice as tall as it is wide.
+    const geometry = laneArrowGeometry('straight')
+    const top = Math.min(...geometry.ways[0].head.map(([, y]) => y))
+    const bottom = Math.max(...geometry.ways[0].shaft.map(([, y]) => y))
+    const heightPx = (bottom - top) * laneGlyphUnitPx()
+    expect(heightPx / laneGlyphWidthPx('straight')).toBeGreaterThan(2)
+    // Casing is drawn round the heads' edges too.
+    expect(LANE_HEAD_CASING).toBeGreaterThan(0)
   })
 })
+
+/** Points of a polygon's edges, in order. */
+function edges(points: P[]): [P, P][] {
+  return points.map((p, i) => [p, points[(i + 1) % points.length]])
+}
+
+function sub(a: P, b: P): P {
+  return [a[0] - b[0], a[1] - b[1]]
+}
+
+function cross(u: P, v: P): number {
+  return u[0] * v[1] - u[1] * v[0]
+}
+
+/** Whether segments `a`–`b` and `c`–`d` cross. */
+function segmentsCross(a: P, b: P, c: P, d: P): boolean {
+  const d1 = cross(sub(b, a), sub(c, a))
+  const d2 = cross(sub(b, a), sub(d, a))
+  const d3 = cross(sub(d, c), sub(a, c))
+  const d4 = cross(sub(d, c), sub(b, c))
+  return d1 > 0 !== d2 > 0 && d3 > 0 !== d4 > 0
+}
+
+/** Distance from point `p` to segment `a`–`b`. */
+function pointSegment(p: P, a: P, b: P): number {
+  const ab = sub(b, a)
+  const length2 = ab[0] * ab[0] + ab[1] * ab[1]
+  const t = length2 === 0 ? 0 : Math.max(0, Math.min(1, ((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / length2))
+  return Math.hypot(p[0] - (a[0] + ab[0] * t), p[1] - (a[1] + ab[1] * t))
+}
+
+/** Distance between two segments (0 when they cross). */
+function segmentSegment(a: P, b: P, c: P, d: P): number {
+  if (segmentsCross(a, b, c, d)) return 0
+  return Math.min(pointSegment(a, c, d), pointSegment(b, c, d), pointSegment(c, a, b), pointSegment(d, a, b))
+}
+
+/** Distance from a point to a polyline. */
+function distanceToPolyline(p: P, points: P[]): number {
+  let best = Infinity
+  for (let i = 1; i < points.length; i++) best = Math.min(best, pointSegment(p, points[i - 1], points[i]))
+  return best
+}
+
+/** Distance from a polygon to a polyline (0 when they cross). */
+function polygonPolylineDistance(polygon: P[], line: P[]): number {
+  let best = Infinity
+  for (const [a, b] of edges(polygon)) {
+    for (let i = 1; i < line.length; i++) best = Math.min(best, segmentSegment(a, b, line[i - 1], line[i]))
+  }
+  return best
+}
+
+/** Whether point `p` is inside `polygon` (ray casting). */
+function inside(p: P, polygon: P[]): boolean {
+  let hit = false
+  for (const [a, b] of edges(polygon)) {
+    if (a[1] > p[1] !== b[1] > p[1] && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) hit = !hit
+  }
+  return hit
+}
+
+/** Distance between two polygons (0 when they overlap). */
+function polygonDistance(a: P[], b: P[]): number {
+  if (a.some((p) => inside(p, b)) || b.some((p) => inside(p, a))) return 0
+  let best = Infinity
+  for (const [a1, a2] of edges(a)) {
+    for (const [b1, b2] of edges(b)) best = Math.min(best, segmentSegment(a1, a2, b1, b2))
+  }
+  return best
+}
+
+/** Whether the true entries of `flags` are one run (no true, then false, then true again). */
+function contiguous(flags: boolean[]): boolean {
+  let state: 'before' | 'in' | 'after' = 'before'
+  for (const flag of flags) {
+    if (flag) {
+      if (state === 'after') return false
+      state = 'in'
+    } else if (state === 'in') {
+      state = 'after'
+    }
+  }
+  return true
+}
 
 describe('laneBearing', () => {
   it('counts clockwise from north (x east, z south), as MapLibre does', () => {

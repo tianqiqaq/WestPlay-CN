@@ -400,10 +400,12 @@ describe('lanesData', () => {
   })
 
   it('puts each lane arrow 20 m back along its lane from the entrance node, turned the way it runs', () => {
+    // Left to right as the driver sees them.
     const lanes: LaneInfo[] = [
+      { dirs: ['left'], usable: false, chosen: false, trucks: false, at: [-3.5, 10], dir: [0, -1] },
       { dirs: ['straight'], usable: true, chosen: false, trucks: true, at: [0, 10], dir: [0, -1] },
       { dirs: ['right'], usable: true, chosen: true, trucks: true, at: [3.5, 10], dir: [0, -1] },
-      { dirs: ['left'], usable: false, chosen: false, trucks: false, at: [-3.5, 10], dir: [0, -1] },
+      { dirs: ['straight', 'diverge-right'], usable: true, chosen: false, trucks: true, at: [7, 10], dir: [0, -1] },
     ]
     const data = lanesData(lanes) as unknown as {
       features: {
@@ -411,14 +413,22 @@ describe('lanesData', () => {
         geometry: { coordinates: [number, number] }
       }[]
     }
-    expect(data.features).toHaveLength(3)
+    expect(data.features).toHaveLength(4)
     expect(data.features.map((feature) => feature.properties)).toEqual([
+      { key: 'left', bearing: 0, tier: 'blocked' },
       { key: 'straight', bearing: 0, tier: 'usable' },
       { key: 'right', bearing: 0, tier: 'chosen' },
-      { key: 'left', bearing: 0, tier: 'blocked' },
+      { key: 'straight+diverge-right', bearing: 0, tier: 'usable' },
     ])
+    // The arrows stay in the lanes' order, left to right (the features are not sorted).
+    expect(data.features.map((feature) => feature.geometry.coordinates[0])).toEqual(
+      data.features
+        .map((feature) => feature.geometry.coordinates[0])
+        .slice()
+        .sort((a, b) => a - b),
+    )
     // On the approach: 20 m back from z = 10 is z = 30, and the game's ground maps to lng, -lat.
-    const [lng, lat] = data.features[0].geometry.coordinates
+    const [lng, lat] = data.features[1].geometry.coordinates
     expect(lng).toBeCloseTo(0, 6)
     expect(lat).toBeCloseTo(-30 / 111319.49079327357, 6)
   })

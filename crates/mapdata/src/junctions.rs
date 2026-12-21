@@ -82,22 +82,34 @@ pub struct Maneuver {
 }
 
 /// Where an entry lane at a junction can go, as a driver sees it: straight on, or to the left or right of
-/// the way in (slight turns and lanes kept to on one side included); `UTurn` back the way it came.
+/// the way in (slight turns and lanes kept to on one side included); a branch leaving the main line
+/// (`DivergeLeft`/`DivergeRight`), a ramp joining another road (`MergeLeft`/`MergeRight`), or back the way
+/// it came (`UTurn`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LaneDir {
     Straight,
     Left,
     Right,
+    /// A branch splitting off the main line (an exit ramp), to the left of it.
+    DivergeLeft,
+    DivergeRight,
+    /// A ramp merging into another road from the left/right.
+    MergeLeft,
+    MergeRight,
     UTurn,
 }
 
 impl LaneDir {
-    /// Its name, as the page knows it (`"straight"`, `"u-turn"`…).
+    /// Its name, as the page knows it (`"straight"`, `"diverge-right"`, `"merge-left"`…).
     pub fn name(self) -> &'static str {
         match self {
             Self::Straight => "straight",
             Self::Left => "left",
             Self::Right => "right",
+            Self::DivergeLeft => "diverge-left",
+            Self::DivergeRight => "diverge-right",
+            Self::MergeLeft => "merge-left",
+            Self::MergeRight => "merge-right",
             Self::UTurn => "u-turn",
         }
     }
@@ -108,7 +120,11 @@ impl LaneDir {
             Self::Straight => 0,
             Self::Left => 1,
             Self::Right => 2,
-            Self::UTurn => 3,
+            Self::DivergeLeft => 3,
+            Self::DivergeRight => 4,
+            Self::MergeLeft => 5,
+            Self::MergeRight => 6,
+            Self::UTurn => 7,
         }
     }
 }
@@ -116,8 +132,11 @@ impl LaneDir {
 /// A lane entering a junction at its entry node: where it is, the way it enters, and what it can do.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ApproachLane {
-    /// The directions this lane can go to: every prefab exit node its curves reach, by the way out's angle
-    /// from the way in (all of them, whether a truck may take them).
+    /// The directions this lane can go to, as the app's lane bar draws them (all of them, whether a truck may
+    /// take them): a roundabout's lanes get the exits assigned to them (an exit to the lane that can reach
+    /// it and is the outermost; the outer lane takes the first exits); a ramp merging into another road gets
+    /// `MergeLeft`/`MergeRight`; a branch leaving the main line gets `DivergeLeft`/`DivergeRight`; the rest
+    /// by the way out's angle from the way in.
     pub dirs: Vec<LaneDir>,
     /// A truck may drive this lane to the route's exit node (`nodes[span + 1]`).
     pub usable: bool,
@@ -325,6 +344,223 @@ fn placed_prefab<'a>(
     Some((a, b, prefab, placement))
 }
 
+/// An exit this far off straight (degrees) is a "forward" one: the main line (`through`) may be it, and a
+/// ramp merging into it is forward too.
+const FORWARD: f32 = 60.0;
+/// How far a branch's exit may lie from the main line's way out to be a divergence from it rather than a turn.
+const DIVERGE: f32 = 50.0;
+/// A branch whose way out is this close to the main line's is straight (two exits of the same way, like a
+/// divided road's carriageways) rather than a divergence.
+const SAME_WAY: f32 = 5.0;
+/// In a merge prefab, the ramp's way out is this much further off than the main line's.
+const MERGE_STEEPER: f32 = 10.0;
+
+/// One entry lane at a prefab node, in the prefab's own space: the curves starting at its place, where that
+/// is, the way in, whether trucks may drive it, the prefab nodes a way out is reached at, and how far right
+/// of the node's way in it lies.
+struct ApproachGroup {
+    curves: Vec<usize>,
+    start: Point,
+    dir: Point,
+    trucks: bool,
+    exits: Vec<usize>,
+    offset: f32,
+}
+
+/// The entry lanes at `prefab`'s own node `node`, curves starting at one place being one lane; empty where
+/// the node has no entry curves or its lanes aren't plausible (`lanes::lanes_at`).
+fn approach_groups(prefab: &Prefab, node: usize) -> Vec<ApproachGroup> {
+    let Some(entry) = prefab.nodes.get(node) else { return Vec::new() };
+    if lanes::lanes_at(prefab, node).is_empty() {
+        return Vec::new();
+    }
+    let way_in = unit(entry.direction).unwrap_or([0.0, -1.0]);
+    // Curves starting at one place are one lane, parting there.
+    let mut curves: Vec<Vec<usize>> = Vec::new();
+    for &curve in &entry.curves_in {
+        let Some(at) = prefab.curves.get(curve) else { continue };
+        let same = curves.iter_mut().find(|lane| {
+            prefab
+                .curves
+                .get(lane[0])
+                .is_some_and(|first| (first.start[0] - at.start[0]).hypot(first.start[1] - at.start[1]) < SAME_LANE)
+        });
+        match same {
+            Some(lane) => lane.push(curve),
+            None => curves.push(vec![curve]),
+        }
+    }
+    curves
+        .into_iter()
+        .filter_map(|curves| {
+            let first = prefab.curves.get(curves[0])?;
+            let reachable = lanes::reachable(prefab, &curves);
+            let exits = (0..prefab.nodes.len())
+                .filter(|&end| prefab.nodes[end].curves_out.iter().any(|curve| reachable.contains(curve)))
+                .collect();
+            let trucks = curves.iter().any(|&curve| prefab.curves.get(curve).is_some_and(|curve| curve.trucks));
+            Some(ApproachGroup {
+                start: first.start,
+                dir: unit(first.start_direction).unwrap_or(way_in),
+                offset: lanes::right_of(
+                    way_in,
+                    [first.start[0] - entry.position[0], first.start[1] - entry.position[1]],
+                ),
+                trucks,
+                exits,
+                curves,
+            })
+        })
+        .collect()
+}
+
+/// The way out at prefab node `end`: back against the node's direction, which points into the prefab.
+fn exit_dir(prefab: &Prefab, end: usize) -> Option<Point> {
+    let node = prefab.nodes.get(end)?;
+    unit([-node.direction[0], -node.direction[1]])
+}
+
+/// A way by the angle from the way in: straight on, left or right, or a U-turn past `SHARP`.
+fn absolute_dir(way_in: Point, way_out: Point) -> LaneDir {
+    let angle = signed_angle(way_in, way_out);
+    if angle.abs() < STRAIGHT {
+        LaneDir::Straight
+    } else if angle.abs() >= SHARP {
+        LaneDir::UTurn
+    } else if angle > 0.0 {
+        LaneDir::Right
+    } else {
+        LaneDir::Left
+    }
+}
+
+/// A merging ramp's way: nearly straight on stays straight; otherwise it joins to the left or the right.
+fn merge_dir(way_in: Point, way_out: Point) -> LaneDir {
+    let angle = signed_angle(way_in, way_out);
+    if angle.abs() < STRAIGHT {
+        LaneDir::Straight
+    } else if angle.abs() >= SHARP {
+        LaneDir::UTurn
+    } else if angle > 0.0 {
+        LaneDir::MergeRight
+    } else {
+        LaneDir::MergeLeft
+    }
+}
+
+/// The forward exit the most of `prefab`'s entry lanes at `node` reach: the main line. Among exits reached
+/// by as many lanes, the one with more lanes at its node, then the straightest; `None` without a forward
+/// one (no `through`: exits are then classified by their absolute angle).
+fn through_exit(prefab: &Prefab, node: usize, groups: &[ApproachGroup]) -> Option<usize> {
+    let way_in = unit(prefab.nodes.get(node)?.direction)?;
+    let mut best: Option<(usize, usize, usize, f32)> = None;
+    for end in 0..prefab.nodes.len() {
+        if end == node {
+            continue;
+        }
+        let reaching = groups.iter().filter(|group| group.exits.contains(&end)).count();
+        if reaching == 0 {
+            continue;
+        }
+        let Some(way_out) = exit_dir(prefab, end) else { continue };
+        let angle = signed_angle(way_in, way_out).abs();
+        if angle >= FORWARD {
+            continue;
+        }
+        let node_lanes = prefab.nodes[end].lanes as usize;
+        let better = match best {
+            None => true,
+            Some((_, reached, lanes, straight)) => {
+                (reaching, node_lanes) > (reached, lanes)
+                    || ((reaching, node_lanes) == (reached, lanes) && angle < straight)
+            }
+        };
+        if better {
+            best = Some((end, reaching, node_lanes, angle));
+        }
+    }
+    best.map(|(end, ..)| end)
+}
+
+/// Whether the entry at `node` is a ramp merging into the main line: a forward exit it reaches at a
+/// sideways angle (not straight on) is also reached by another entry node with more entry lanes, or as
+/// many but heading straighter into that exit. A minor road crossing a bigger one straight on is not a
+/// merge, nor is a side road turning across it.
+fn merge_ramp(prefab: &Prefab, node: usize, groups: &[ApproachGroup], all: &[Vec<ApproachGroup>]) -> bool {
+    let Some(way_in) = prefab.nodes.get(node).and_then(|node| unit(node.direction)) else { return false };
+    let mut shared = Vec::new();
+    for group in groups {
+        for &end in &group.exits {
+            if end == node || shared.contains(&end) {
+                continue;
+            }
+            let Some(way_out) = exit_dir(prefab, end) else { continue };
+            let angle = signed_angle(way_in, way_out).abs();
+            if (STRAIGHT..FORWARD).contains(&angle) {
+                shared.push(end);
+            }
+        }
+    }
+    for end in shared {
+        let Some(way_out) = exit_dir(prefab, end) else { continue };
+        let mine = signed_angle(way_in, way_out).abs();
+        for (other, other_groups) in all.iter().enumerate() {
+            if other == node || other_groups.len() < groups.len() {
+                continue;
+            }
+            if !other_groups.iter().any(|group| group.exits.contains(&end)) {
+                continue;
+            }
+            if other_groups.len() > groups.len() {
+                return true;
+            }
+            let Some(other_in) = prefab.nodes.get(other).and_then(|node| unit(node.direction)) else { continue };
+            let theirs = signed_angle(other_in, way_out).abs();
+            if mine > theirs + MERGE_STEEPER {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// For a roundabout: each exit (other than the entry) assigned to the entry lane that can reach it and is
+/// the outermost (farthest from the node's line; among equals the one reaching fewer exits, then the
+/// rightmost). A lane assigned none falls back to the exits it reaches.
+fn ring_assigned_exits(node: usize, groups: &[ApproachGroup]) -> Vec<Vec<usize>> {
+    let mut assigned: Vec<Vec<usize>> = vec![Vec::new(); groups.len()];
+    let mut exits: Vec<usize> =
+        groups.iter().flat_map(|group| group.exits.iter().copied()).filter(|&end| end != node).collect();
+    exits.sort_unstable();
+    exits.dedup();
+    let reaching = |index: usize| groups[index].exits.iter().filter(|&&end| end != node).count();
+    for end in exits {
+        let mut chosen: Option<usize> = None;
+        for (index, group) in groups.iter().enumerate() {
+            if !group.exits.contains(&end) {
+                continue;
+            }
+            let better = match chosen {
+                None => true,
+                Some(known) => {
+                    let (a, b) = (&groups[index], &groups[known]);
+                    let outer = a.offset.abs().total_cmp(&b.offset.abs());
+                    let fewer = reaching(index).cmp(&reaching(known));
+                    let rightmost = a.offset.total_cmp(&b.offset);
+                    outer.is_gt() || (outer.is_eq() && (fewer.is_lt() || (fewer.is_eq() && rightmost.is_gt())))
+                }
+            };
+            if better {
+                chosen = Some(index);
+            }
+        }
+        if let Some(index) = chosen {
+            assigned[index].push(end);
+        }
+    }
+    assigned
+}
+
 /// The entry lanes of `prefab` at its own node `from` for a route leaving at its node `to`, placed by
 /// `placement`: curves starting at one place are one lane; left to right from the driver's view.
 fn prefab_approach_lanes(
@@ -333,73 +569,94 @@ fn prefab_approach_lanes(
     to: usize,
     placement: &PrefabPlacement,
 ) -> Option<Vec<ApproachLane>> {
-    let entry = prefab.nodes.get(from)?;
+    prefab.nodes.get(from)?;
     if lanes::lanes_at(prefab, from).is_empty() {
         return None;
     }
-    let target = prefab.nodes.get(to)?.curves_out.as_slice();
-    // Curves starting at one place are one lane, parting there.
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    for &curve in &entry.curves_in {
-        let Some(at) = prefab.curves.get(curve) else { continue };
-        let same = groups.iter_mut().find(|lane| {
-            prefab
-                .curves
-                .get(lane[0])
-                .is_some_and(|first| (first.start[0] - at.start[0]).hypot(first.start[1] - at.start[1]) < SAME_LANE)
-        });
-        match same {
-            Some(lane) => lane.push(curve),
-            None => groups.push(vec![curve]),
-        }
-    }
+    let all: Vec<Vec<ApproachGroup>> = (0..prefab.nodes.len()).map(|node| approach_groups(prefab, node)).collect();
+    let groups = &all[from];
     if groups.is_empty() {
         return None;
     }
-    let way_in = unit(entry.direction).unwrap_or([0.0, -1.0]);
     // The lane the route takes through the prefab: its truck way's first curve.
     let chosen = prefab.lanes(from, to).and_then(|(chain, _)| chain.first().copied());
+    let target = prefab.nodes.get(to)?.curves_out.as_slice();
+    let ring = prefab.has_ring();
+    let assigned = ring.then(|| ring_assigned_exits(from, groups));
+    let merge = !ring && merge_ramp(prefab, from, groups, &all);
+    let through = (!ring && !merge).then(|| through_exit(prefab, from, groups)).flatten();
+    let through_dir = through.and_then(|end| exit_dir(prefab, end));
     let mut found: Vec<(f32, ApproachLane)> = Vec::with_capacity(groups.len());
-    for group in &groups {
-        let Some(first) = prefab.curves.get(group[0]) else { continue };
-        let start = first.start;
-        let dir = unit(first.start_direction).unwrap_or(way_in);
-        let reachable = lanes::reachable(prefab, group);
+    for (index, group) in groups.iter().enumerate() {
         let mut dirs: Vec<LaneDir> = Vec::new();
-        for node in &prefab.nodes {
-            if !reachable.iter().any(|curve| node.curves_out.contains(curve)) {
-                continue;
+        let mut mut_usable = false;
+        if ring {
+            let assigned = &assigned.as_ref()?[index];
+            mut_usable = assigned.contains(&to);
+            let mut exits: Vec<usize> = assigned.clone();
+            if exits.is_empty() {
+                exits = group.exits.iter().copied().filter(|&end| end != from).collect();
             }
-            // A way out at a node goes back against the node's direction (which points into the prefab).
-            let Some(way_out) = unit([-node.direction[0], -node.direction[1]]) else { continue };
-            let angle = signed_angle(dir, way_out);
-            let lane_dir = if angle.abs() < STRAIGHT {
-                LaneDir::Straight
-            } else if angle.abs() >= SHARP {
-                LaneDir::UTurn
-            } else if angle > 0.0 {
-                LaneDir::Right
-            } else {
-                LaneDir::Left
-            };
-            if !dirs.contains(&lane_dir) {
-                dirs.push(lane_dir);
+            if exits.is_empty() {
+                exits = group.exits.clone();
+            }
+            for end in exits {
+                let Some(way_out) = exit_dir(prefab, end) else { continue };
+                let dir = absolute_dir(group.dir, way_out);
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+            }
+        } else if merge {
+            for &end in &group.exits {
+                let Some(way_out) = exit_dir(prefab, end) else { continue };
+                let dir = merge_dir(group.dir, way_out);
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+            }
+        } else {
+            for &end in &group.exits {
+                let Some(way_out) = exit_dir(prefab, end) else { continue };
+                let dir = if through == Some(end) {
+                    LaneDir::Straight
+                } else if let Some(base) = through_dir {
+                    let turn = signed_angle(base, way_out);
+                    if turn.abs() <= DIVERGE {
+                        if turn.abs() < SAME_WAY {
+                            LaneDir::Straight
+                        } else if turn > 0.0 {
+                            LaneDir::DivergeRight
+                        } else {
+                            LaneDir::DivergeLeft
+                        }
+                    } else {
+                        absolute_dir(group.dir, way_out)
+                    }
+                } else {
+                    absolute_dir(group.dir, way_out)
+                };
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
             }
         }
         dirs.sort_by_key(|dir| dir.rank());
-        let trucks = group.iter().any(|&curve| prefab.curves.get(curve).is_some_and(|curve| curve.trucks));
-        let usable = group.iter().any(|&curve| truck_reaches(prefab, curve, target));
-        let at = placement.place(start);
-        let ahead = placement.place([start[0] + dir[0], start[1] + dir[1]]);
-        let world_dir = unit([ahead[0] - at[0], ahead[1] - at[1]]).unwrap_or(dir);
-        let offset = lanes::right_of(way_in, [start[0] - entry.position[0], start[1] - entry.position[1]]);
+        let usable = if ring {
+            mut_usable || chosen.is_some_and(|curve| group.curves.contains(&curve))
+        } else {
+            group.curves.iter().any(|&curve| truck_reaches(prefab, curve, target))
+        };
+        let at = placement.place(group.start);
+        let ahead = placement.place([group.start[0] + group.dir[0], group.start[1] + group.dir[1]]);
+        let world_dir = unit([ahead[0] - at[0], ahead[1] - at[1]]).unwrap_or(group.dir);
         found.push((
-            offset,
+            group.offset,
             ApproachLane {
                 dirs,
                 usable,
-                chosen: chosen.is_some_and(|curve| group.contains(&curve)),
-                trucks,
+                chosen: chosen.is_some_and(|curve| group.curves.contains(&curve)),
+                trucks: group.trucks,
                 at,
                 dir: world_dir,
             },
@@ -1057,15 +1314,19 @@ mod tests {
         let nodes = ends
             .iter()
             .enumerate()
-            .map(|(i, &(position, direction))| PrefabNode {
-                height: 0.0,
-                position,
-                direction,
-                lanes: 0,
-                curves_in: (0..specs.len()).filter(|&c| specs[c].from == i).collect(),
-                curves_out: (0..specs.len()).filter(|&c| specs[c].to == i).collect(),
-                rise: 0.0,
-                terrain_points: Vec::new(),
+            .map(|(i, &(position, direction))| {
+                let curves_in: Vec<usize> = (0..specs.len()).filter(|&c| specs[c].from == i).collect();
+                let curves_out: Vec<usize> = (0..specs.len()).filter(|&c| specs[c].to == i).collect();
+                PrefabNode {
+                    height: 0.0,
+                    position,
+                    direction,
+                    lanes: (curves_in.len() + curves_out.len()) as u32,
+                    curves_in,
+                    curves_out,
+                    rise: 0.0,
+                    terrain_points: Vec::new(),
+                }
             })
             .collect();
         let curves = specs
@@ -1073,11 +1334,13 @@ mod tests {
             .map(|s| {
                 let length = ((s.end[0] - s.start[0]).powi(2) + (s.end[1] - s.start[1]).powi(2)).sqrt().max(0.1);
                 let away = [(s.end[0] - s.start[0]) / length, (s.end[1] - s.start[1]) / length];
+                // `from` past the nodes is an internal curve (not listed at any node as an entry).
+                let start_direction = ends.get(s.from).map_or([0.0, -1.0], |&(_, direction)| direction);
                 NavCurve {
                     heights: [0.0, 0.0],
                     start: s.start,
                     end: s.end,
-                    start_direction: [0.0, -1.0],
+                    start_direction,
                     end_direction: away,
                     rotations: [[1.0, 0.0, 0.0, 0.0]; 2],
                     length,
@@ -1141,8 +1404,18 @@ mod tests {
         assert_eq!(lanes[4].dirs, vec![LaneDir::Right]);
         assert!(!lanes[4].trucks && !lanes[4].usable);
         assert_eq!(
-            [LaneDir::Straight, LaneDir::Left, LaneDir::Right, LaneDir::UTurn].map(LaneDir::name),
-            ["straight", "left", "right", "u-turn"]
+            [
+                LaneDir::Straight,
+                LaneDir::Left,
+                LaneDir::Right,
+                LaneDir::DivergeLeft,
+                LaneDir::DivergeRight,
+                LaneDir::MergeLeft,
+                LaneDir::MergeRight,
+                LaneDir::UTurn
+            ]
+            .map(LaneDir::name),
+            ["straight", "left", "right", "diverge-left", "diverge-right", "merge-left", "merge-right", "u-turn"]
         );
     }
 
@@ -1184,5 +1457,165 @@ mod tests {
         let nodes = [RouteNode { uid: 1, position: south }, RouteNode { uid: 2, position: north }];
         assert_eq!(junction.approach_lanes(&nodes, 0), None);
         assert_eq!(junction.approach_lanes(&nodes, 1), None);
+    }
+
+    /// The node direction of a way out at `angle` degrees right of north (x east, z south).
+    fn exit_node(angle: f32) -> Point {
+        let (sin, cos) = angle.to_radians().sin_cos();
+        [-sin, cos]
+    }
+
+    #[test]
+    fn an_exit_ramp_diverges_from_the_main_line() {
+        let (south, north, right) = ([0.0, 0.0], [0.0, -60.0], [15.5, -58.0]);
+        // Three lanes in, two exits: straight north (the main line) and 15° right (the exit ramp).
+        let prefab = approach_prefab(
+            &[(south, [0.0, -1.0]), (north, [0.0, 1.0]), (right, exit_node(15.0))],
+            &[
+                spec(0, [-4.5, 0.0], 1, north, &[]), // left lane: straight only
+                spec(0, [0.0, 0.0], 1, north, &[]),  // middle lane: straight
+                spec(0, [0.0, 0.0], 2, right, &[]),  // and the exit
+                spec(0, [4.5, 0.0], 2, right, &[]),  // right lane: the exit only
+            ],
+        );
+        let lanes = prefab_approach_lanes(&prefab, 0, 1, &placed_in_place(&prefab)).unwrap();
+        assert_eq!(lanes.len(), 3);
+        assert_eq!(lanes[0].dirs, vec![LaneDir::Straight]);
+        assert_eq!(lanes[1].dirs, vec![LaneDir::Straight, LaneDir::DivergeRight]);
+        assert_eq!(lanes[2].dirs, vec![LaneDir::DivergeRight]);
+        assert!(lanes[0].usable && lanes[1].usable && lanes[1].chosen);
+        assert!(!lanes[2].usable && !lanes[2].chosen);
+    }
+
+    #[test]
+    fn a_left_exit_ramp_diverges_left() {
+        let (south, north, left) = ([0.0, 0.0], [0.0, -60.0], [-15.5, -58.0]);
+        let prefab = approach_prefab(
+            &[(south, [0.0, -1.0]), (north, [0.0, 1.0]), (left, exit_node(-15.0))],
+            &[
+                spec(0, [-4.5, 0.0], 1, north, &[]),
+                spec(0, [-4.5, 0.0], 2, left, &[]), // left lane: straight or away left
+                spec(0, [4.5, 0.0], 1, north, &[]), // right lane: straight only
+            ],
+        );
+        let lanes = prefab_approach_lanes(&prefab, 0, 1, &placed_in_place(&prefab)).unwrap();
+        assert_eq!(lanes[0].dirs, vec![LaneDir::Straight, LaneDir::DivergeLeft]);
+        assert_eq!(lanes[1].dirs, vec![LaneDir::Straight]);
+        assert!(lanes[0].chosen);
+    }
+
+    #[test]
+    fn a_merging_ramp_gets_merge_directions() {
+        let (main, exit, left_ramp, right_ramp) = ([0.0, 0.0], [0.0, -60.0], [-5.0, -30.0], [5.0, -30.0]);
+        let (sin30, cos30) = (30f32.to_radians().sin(), 30f32.to_radians().cos());
+        // Two main-line lanes and two 1-lane ramps, both heading to the same exit.
+        let prefab = approach_prefab(
+            &[
+                (main, [0.0, -1.0]),
+                (exit, [0.0, 1.0]),
+                (left_ramp, [sin30, -cos30]), // heading 30° right of north: the exit is 30° left
+                (right_ramp, [-sin30, -cos30]), // heading 30° left of north: the exit is 30° right
+            ],
+            &[
+                spec(0, [-1.0, 0.0], 1, exit, &[]),
+                spec(0, [2.0, 0.0], 1, exit, &[]),
+                spec(2, left_ramp, 1, exit, &[]),
+                spec(3, right_ramp, 1, exit, &[]),
+            ],
+        );
+        let lanes = prefab_approach_lanes(&prefab, 0, 1, &placed_in_place(&prefab)).unwrap();
+        assert_eq!(lanes.len(), 2);
+        assert_eq!(lanes[0].dirs, vec![LaneDir::Straight]);
+        assert_eq!(lanes[1].dirs, vec![LaneDir::Straight]);
+        assert!(lanes[0].usable && lanes[0].chosen && lanes[1].usable && !lanes[1].chosen);
+        let ramp = prefab_approach_lanes(&prefab, 2, 1, &placed_in_place(&prefab)).unwrap();
+        assert_eq!(ramp[0].dirs, vec![LaneDir::MergeLeft]);
+        assert!(ramp[0].usable && ramp[0].chosen);
+        let ramp = prefab_approach_lanes(&prefab, 3, 1, &placed_in_place(&prefab)).unwrap();
+        assert_eq!(ramp[0].dirs, vec![LaneDir::MergeRight]);
+        assert!(ramp[0].usable && ramp[0].chosen);
+    }
+
+    #[test]
+    fn a_t_junction_without_a_straight_way_keeps_left_and_right() {
+        let (south, east, west) = ([0.0, 20.0], [20.0, 0.0], [-20.0, 0.0]);
+        let prefab = approach_prefab(
+            &[(south, [0.0, -1.0]), (east, [-1.0, 0.0]), (west, [1.0, 0.0])],
+            &[spec(0, [-4.5, 20.0], 2, west, &[]), spec(0, [4.5, 20.0], 1, east, &[])],
+        );
+        let lanes = prefab_approach_lanes(&prefab, 0, 1, &placed_in_place(&prefab)).unwrap();
+        assert_eq!(lanes[0].dirs, vec![LaneDir::Left]);
+        assert_eq!(lanes[1].dirs, vec![LaneDir::Right]);
+        assert!(lanes[1].usable && lanes[1].chosen && !lanes[0].usable);
+    }
+
+    /// A synthetic two-lane roundabout: a 2-lane entry at node 0; right (node 1), straight (node 2) and
+    /// left (node 3) exits. The outer lane reaches the right exit only; the inner lane can reach all.
+    fn roundabout_two_lanes() -> Prefab {
+        let (entry, right, straight, left) = ([0.0, 0.0], [20.0, -5.0], [0.0, -20.0], [-20.0, -5.0]);
+        let internal = usize::MAX;
+        approach_prefab(
+            &[(entry, [0.0, -1.0]), (right, [-1.0, 0.0]), (straight, [0.0, 1.0]), (left, [1.0, 0.0])],
+            &[
+                // The outer lane, to the right exit only.
+                spec(0, [8.0, 0.0], 1, right, &[]),
+                // The inner lane: into the ring, a loop, leading on to the three exits.
+                spec(0, [3.5, 0.0], internal, [3.5, -10.0], &[2]),
+                spec(internal, [3.5, -10.0], internal, [10.0, -20.0], &[3, 4, 5, 6]),
+                spec(internal, [10.0, -20.0], internal, [3.5, -30.0], &[2]),
+                spec(internal, [10.0, -20.0], 1, right, &[]),
+                spec(internal, [10.0, -20.0], 2, straight, &[]),
+                spec(internal, [10.0, -20.0], 3, left, &[]),
+            ],
+        )
+    }
+
+    #[test]
+    fn roundabout_lanes_get_their_exits_by_real_assignment() {
+        let prefab = roundabout_two_lanes();
+        let lanes = prefab_approach_lanes(&prefab, 0, 1, &placed_in_place(&prefab)).unwrap();
+        assert_eq!(lanes.len(), 2);
+        // Left (inner) lane: straight and left; right (outer) lane: right only. No U-turn.
+        assert_eq!(lanes[0].dirs, vec![LaneDir::Straight, LaneDir::Left]);
+        assert_eq!(lanes[1].dirs, vec![LaneDir::Right]);
+        assert_eq!((lanes[0].usable, lanes[0].chosen), (false, false));
+        assert_eq!((lanes[1].usable, lanes[1].chosen), (true, true));
+        assert!(lanes.iter().all(|lane| !lane.dirs.contains(&LaneDir::UTurn)));
+        // The straight exit belongs to the inner lane.
+        let lanes = prefab_approach_lanes(&prefab, 0, 2, &placed_in_place(&prefab)).unwrap();
+        assert_eq!((lanes[0].usable, lanes[0].chosen), (true, true));
+        assert_eq!((lanes[1].usable, lanes[1].chosen), (false, false));
+        // When the outer lane can reach every exit too, a lane assigned none falls back to what it reaches.
+        let mut all = roundabout_two_lanes();
+        all.curves[0].next = vec![2];
+        let lanes = prefab_approach_lanes(&all, 0, 1, &placed_in_place(&all)).unwrap();
+        assert_eq!(lanes[0].dirs, vec![LaneDir::Straight, LaneDir::Left, LaneDir::Right]);
+        assert_eq!(lanes[1].dirs, vec![LaneDir::Straight, LaneDir::Left, LaneDir::Right]);
+        // If the route's own chain takes the inner lane to the right exit, the chosen lane is usable too.
+        let mut long_outer = roundabout_two_lanes();
+        long_outer.curves[0].length = 1000.0;
+        let lanes = prefab_approach_lanes(&long_outer, 0, 1, &placed_in_place(&long_outer)).unwrap();
+        assert!(lanes[0].usable && lanes[0].chosen);
+        assert!(lanes[1].usable && !lanes[1].chosen);
+    }
+
+    #[test]
+    fn a_single_lane_t_roundabout_has_straight_and_left_no_u_turn() {
+        let (entry, left, straight) = ([0.0, 0.0], [-20.0, -5.0], [0.0, -20.0]);
+        let internal = usize::MAX;
+        let prefab = approach_prefab(
+            &[(entry, [0.0, -1.0]), (left, [1.0, 0.0]), (straight, [0.0, 1.0])],
+            &[
+                spec(0, [-3.5, 0.0], internal, [-3.5, -10.0], &[1]),
+                spec(internal, [-3.5, -10.0], internal, [5.0, -20.0], &[2, 3, 4]),
+                spec(internal, [5.0, -20.0], internal, [-5.0, -20.0], &[1]),
+                spec(internal, [5.0, -20.0], 1, left, &[]),
+                spec(internal, [5.0, -20.0], 2, straight, &[]),
+            ],
+        );
+        let lanes = prefab_approach_lanes(&prefab, 0, 2, &placed_in_place(&prefab)).unwrap();
+        assert_eq!(lanes.len(), 1);
+        assert_eq!(lanes[0].dirs, vec![LaneDir::Straight, LaneDir::Left]);
+        assert!(!lanes[0].dirs.contains(&LaneDir::UTurn));
     }
 }

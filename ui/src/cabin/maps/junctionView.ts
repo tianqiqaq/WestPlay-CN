@@ -3,7 +3,21 @@ import type { LaneInfo } from '../../shared/host'
 import type { Guidance, Maneuver } from './guidance'
 import type { MapData } from './mapData'
 import { bearingOf as bearingOfHeading } from './camera'
-import { LANE_ICON_KEYS, type LaneIconKey, laneArrowPaths, laneArrowPoint, laneFeatureProps } from './laneGlyph'
+import {
+  LANE_CASING_WIDTH,
+  LANE_GLYPH_PAD,
+  LANE_GLYPH_UNITS,
+  LANE_HEAD_CASING,
+  LANE_ICON_KEYS,
+  LANE_ICON_PIXEL_RATIO,
+  LANE_ICON_PIXELS,
+  LANE_ICON_SIZE,
+  LANE_STROKE_WIDTH,
+  type LaneIconKey,
+  laneArrowPaths,
+  laneArrowPoint,
+  laneFeatureProps,
+} from './laneGlyph'
 import { toLngLat } from './projection'
 import { type Point, progressOf, type RouteNode, routeSpans, type Spans } from './route'
 import { mapStyle } from './style'
@@ -426,8 +440,6 @@ const LANES_SOURCE = 'junction-lanes'
 const LANES_LAYER = 'junction-lanes'
 const LANE_ICON_PREFIX = 'junction-lane-'
 const LANE_CHOSEN_SUFFIX = '-chosen'
-/** The lane arrows are drawn this many pixels square, as a pixel ratio of 2 (half that on screen). */
-const LANE_ICON_PIXELS = 96
 /** The arrow colours: the chosen lane yellow (as the route's arrows), the others white; and a dark casing. */
 const LANE_COLOURS = { normal: '#ffffff', chosen: '#ffd60a', casing: '#06232b' } as const
 /** How opaque each tier is drawn: the route's own lane at full, usable lanes bright, the rest dimmed. */
@@ -662,10 +674,12 @@ function addLayers(instance: MapInstance): void {
   // the route so the chosen lane's arrow isn't hidden by the line (it stands before the junction, not on it).
   for (const key of LANE_ICON_KEYS) {
     const base = `${LANE_ICON_PREFIX}${key}`
-    if (!instance.hasImage(base)) instance.addImage(base, laneIconImage(key, LANE_COLOURS.normal), { pixelRatio: 2 })
+    if (!instance.hasImage(base)) {
+      instance.addImage(base, laneIconImage(key, LANE_COLOURS.normal), { pixelRatio: LANE_ICON_PIXEL_RATIO })
+    }
     const chosen = `${base}${LANE_CHOSEN_SUFFIX}`
     if (!instance.hasImage(chosen)) {
-      instance.addImage(chosen, laneIconImage(key, LANE_COLOURS.chosen), { pixelRatio: 2 })
+      instance.addImage(chosen, laneIconImage(key, LANE_COLOURS.chosen), { pixelRatio: LANE_ICON_PIXEL_RATIO })
     }
   }
   if (!instance.getSource(LANES_SOURCE)) instance.addSource(LANES_SOURCE, { type: 'geojson', data: NO_LINE })
@@ -687,7 +701,7 @@ function addLayers(instance: MapInstance): void {
       'icon-allow-overlap': true,
       'icon-ignore-placement': true,
       'icon-pitch-alignment': 'map',
-      'icon-size': 0.95,
+      'icon-size': LANE_ICON_SIZE,
     },
     paint: { 'icon-opacity': LANE_OPACITY },
   })
@@ -717,29 +731,32 @@ function chevronImage(): ImageData {
   return context.getImageData(0, 0, CHEVRON_PIXELS, CHEVRON_PIXELS)
 }
 
-/** A lane's arrow as pixels for `map.addImage`: its paths stroked and filled, dark casing first, `colour` over. */
+/** A lane's arrow as pixels for `map.addImage`: its paths stroked and filled, dark casing first, `colour` over.
+ * The glyph's 100 units sit inside the canvas with a border, so a stroke or casing at the edge isn't clipped. */
 function laneIconImage(key: LaneIconKey, colour: string): ImageData {
   const canvas = document.createElement('canvas')
   canvas.width = LANE_ICON_PIXELS
   canvas.height = LANE_ICON_PIXELS
   const context = canvas.getContext('2d')
   if (!context) throw new Error('junction view: no 2d context for the lane arrows')
-  context.scale(LANE_ICON_PIXELS / 100, LANE_ICON_PIXELS / 100)
+  const scale = LANE_ICON_PIXELS / LANE_GLYPH_UNITS
+  context.setTransform(scale, 0, 0, scale, LANE_GLYPH_PAD * scale, LANE_GLYPH_PAD * scale)
   context.lineCap = 'round'
   context.lineJoin = 'round'
   const { shafts, heads } = laneArrowPaths(key)
   // The casing: a wider, darker stroke behind both the tails and the heads.
   context.strokeStyle = LANE_COLOURS.casing
   context.fillStyle = LANE_COLOURS.casing
-  context.lineWidth = 16
+  context.lineWidth = LANE_CASING_WIDTH
   for (const d of shafts) context.stroke(new Path2D(d))
+  context.lineWidth = LANE_HEAD_CASING
   for (const d of heads) {
     context.stroke(new Path2D(d))
     context.fill(new Path2D(d))
   }
   context.strokeStyle = colour
   context.fillStyle = colour
-  context.lineWidth = 9
+  context.lineWidth = LANE_STROKE_WIDTH
   for (const d of shafts) context.stroke(new Path2D(d))
   for (const d of heads) context.fill(new Path2D(d))
   return context.getImageData(0, 0, LANE_ICON_PIXELS, LANE_ICON_PIXELS)

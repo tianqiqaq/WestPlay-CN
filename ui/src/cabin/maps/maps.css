@@ -315,9 +315,9 @@
   font-weight: 600;
 }
 
-/* In the Maps app: a banner over the map's top left, and the junction view under it (JunctionView.tsx `overlay`),
-   both the banner's own width: the stack is as wide as the banner asks for (up to its max), the card stretches to
-   it. The map is never squeezed: the card floats over it, and is no box at all while no turn is near. */
+/* In the Maps app: a banner over the map's top left, and the junction view under it (JunctionView.tsx `overlay`)
+   at a fixed size of its own (out of the flow, so the banner keeps the width its words ask for). The map is never
+   squeezed: the card floats over it, and is no box at all while no turn is near. */
 .guidance-stack {
   position: absolute;
   left: 22px;
@@ -345,12 +345,14 @@
   flex-direction: column;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
 }
-/* The junction card under the banner (JunctionView.tsx `overlay`): the banner's width, 16:9, its map the card's
-   whole. Over the map, not squeezing it. */
+/* The junction card under the banner (JunctionView.tsx `overlay`): a fixed size, 16:9, its map the card's whole
+   (the owner: it kept changing size with the banner's words; the size the owner drew). Over the map, not squeezing
+   it; absolute under the banner, so the card's width never widens the banner. */
 .junction-overlay {
-  position: relative;
-  /* Twice the banner's width, its height by the same 16:9 (the owner: the card read too small on the map). */
-  width: 200%;
+  position: absolute;
+  left: 0;
+  top: calc(100% + 12px);
+  width: 440px;
   aspect-ratio: 16 / 9;
   border-radius: var(--panel-radius);
   overflow: hidden;

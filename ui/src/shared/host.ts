@@ -97,8 +97,17 @@ export type KeybindAction =
   | 'brightnessDown'
   | 'brightnessUp'
 
-/** Where a lane of the road into the next junction goes (the game's own lane arrows). */
-export type LaneDir = 'straight' | 'left' | 'right' | 'u-turn'
+/** Where a lane of the road into the next junction goes (the game's own lane arrows): a turn, straight on, a
+ * U-turn, or a gentle way off the main road (diverge) / onto it (merge), left or right. */
+export type LaneDir =
+  | 'straight'
+  | 'left'
+  | 'right'
+  | 'u-turn'
+  | 'diverge-left'
+  | 'diverge-right'
+  | 'merge-left'
+  | 'merge-right'
 
 /**
  * A lane of the road into the next junction (crates/mapdata: the game's lanes, the route through them). A road

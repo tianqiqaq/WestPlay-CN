@@ -1,7 +1,7 @@
 import type { LaneDir } from '../../shared/host'
 import { junctionCardOf } from '../dashboard/junctionCard'
 import { useLive } from '../state/store'
-import { laneArrowPaths, laneIconKey, lanePassable } from './laneGlyph'
+import { LANE_STROKE_WIDTH, laneArrowPaths, laneIconKey, lanePassable } from './laneGlyph'
 import './laneGuide.css'
 
 /**
@@ -50,7 +50,7 @@ function LaneGlyph({ dirs, passable, chosen }: { dirs: readonly LaneDir[]; passa
             d={d}
             fill="none"
             stroke="currentColor"
-            strokeWidth={9}
+            strokeWidth={LANE_STROKE_WIDTH}
             strokeLinecap="round"
             strokeLinejoin="round"
           />
